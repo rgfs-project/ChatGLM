@@ -975,6 +975,44 @@ code.inline-code {
   color: var(--text-2);
 }
 
+/* ---------- Loading + region errors (Phase 8) ---------- */
+
+.transcript-loading {
+  margin: var(--sp-6) auto;
+  max-width: var(--measure);
+  padding: 0 var(--sp-6);
+  color: var(--text-3);
+  font-size: var(--text-sm);
+}
+
+.region-error {
+  margin: var(--sp-6) auto;
+  max-width: 440px;
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  text-align: center;
+}
+
+.region-error-title {
+  margin: 0 0 var(--sp-1);
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.region-error-region {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--text-sm);
+  color: var(--text-2);
+  overflow-wrap: break-word;
+}
+
+.sidebar-empty .btn {
+  margin-top: var(--sp-2);
+}
+
 /* ---------- Error text ---------- */
 
 .error-text {

@@ -13,8 +13,15 @@ test.use({ viewport: { width: 1280, height: 800 } });
 /** Freezes CSS animation/transition so frames are comparable. */
 async function freeze(page: Page): Promise<void> {
   await page.addStyleTag({
-    content:
+    content: [
       '*, *::before, *::after { animation: none !important; transition: none !important; caret-color: transparent !important; }',
+      // Infinite animations are inherently phase-dependent (Playwright pauses
+      // them where they happen to be), so the streaming decorations render
+      // in their static form instead: the cursor keeps its layout slot but
+      // never paints; the shimmer falls back to its reduced-motion text.
+      '.cursor { visibility: hidden !important; }',
+      ".reasoning.shimmer > summary { background: none !important; -webkit-background-clip: initial !important; background-clip: initial !important; color: var(--text-3) !important; }",
+    ].join('\n'),
   });
 }
 

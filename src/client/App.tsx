@@ -18,15 +18,34 @@ import type {
   ModelGroupDTO,
 } from '@shared/types.js';
 import { api, ApiError, fetchSession } from './api.js';
+import {
+  clearResourceCache,
+  setUnauthorizedHandler,
+  useResource,
+  scheduleIntentPrefetch,
+  cancelIntentPrefetch,
+} from './resource.js';
+import { ErrorBoundary } from './ErrorBoundary.js';
 import type { SessionUser } from './Auth.js';
 import { ChangePasswordScreen, LoginScreen } from './Auth.js';
 import { Modal } from './Modal.js';
 import { Markdown } from './Markdown.js';
 import { ModelSelector, type ModelSelection } from './ModelSelector.js';
 import { ToastRegion, toast } from './toasts.js';
-import { useResource, scheduleIntentPrefetch, cancelIntentPrefetch } from './resource.js';
+
 import { focusFirstNav, focusMain, focusTranscript } from './focus.js';
 import { ScrollIntentController, type ScrollBox } from './scrollIntent.js';
+
+/** Optimistic user message (Phase 8): shown instantly, reconciled by the
+ * server's userMessageId from the 202, rolled back on failure. */
+interface OptimisticMessage {
+  conversationId: string;
+  tempId: string;
+  content: string;
+  serverId?: string;
+}
+
+let optimisticCounter = 0;
 
 interface LiveGeneration {
   id: string;
@@ -54,6 +73,7 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [live, setLive] = useState<LiveGeneration | null>(null);
+  const [optimistic, setOptimistic] = useState<OptimisticMessage | null>(null);
   const [input, setInput] = useState('');
   const [renaming, setRenaming] = useState<ConversationSummaryDTO | null>(null);
   const [renameValue, setRenameValue] = useState('');
@@ -67,17 +87,22 @@ export function App() {
     {},
   );
 
+  // Cold start races the session with models and the conversation list:
+  // nothing waits for the session check. A 401 is discarded by the resource
+  // layer (auth moves to unauthenticated); painted data is dropped with the
+  // path going null so a different user can never see it.
+  const unauthenticated = auth.kind === 'unauthenticated';
   const modelsRes = useResource<{ groups: ModelGroupDTO[] }>(
-    auth.kind === 'authenticated' ? '/api/models' : null,
+    unauthenticated ? null : '/api/models',
   );
   const conversationsRes = useResource<{ conversations: ConversationSummaryDTO[] }>(
-    auth.kind === 'authenticated' ? '/api/conversations' : null,
+    unauthenticated ? null : '/api/conversations',
   );
   const conversationRes = useResource<{
     messages: ConversationMessageDTO[];
     activeGenerationId?: string;
     malformed: boolean;
-  }>(activeId !== null ? `/api/conversations/${activeId}` : null);
+  }>(unauthenticated || activeId === null ? null : `/api/conversations/${activeId}`);
 
   const groups = useMemo(() => modelsRes.data?.groups ?? [], [modelsRes.data]);
   const conversations = useMemo(
@@ -159,15 +184,34 @@ export function App() {
 
   const wrap = <T,>(p: Promise<T>): Promise<T> =>
     p.catch((err: unknown) => {
-      if (err instanceof ApiError && err.isUnauthenticated) handleUnauthenticated();
+      if (err instanceof ApiError && err.isUnauthenticated) {
+        handleUnauthenticated({ fromLogout: false });
+      }
       throw err;
     });
 
-  const handleUnauthenticated = () => {
-    setAuth({ kind: 'unauthenticated' });
-    setActiveId(null);
+  /**
+   * One auth-loss path for the whole app. Expiry keeps the open
+   * conversation id and the composer draft in memory — after re-login the
+   * user returns to the same conversation with the draft intact. Explicit
+   * logout clears both and every cached datum: the next user starts clean.
+   */
+  const handleUnauthenticated = useCallback(({ fromLogout }: { fromLogout: boolean }) => {
+    clearResourceCache();
+    if (fromLogout) {
+      setActiveId(null);
+      setInput('');
+    }
     setLive(null);
-  };
+    setOptimistic(null);
+    setAuth({ kind: 'unauthenticated' });
+  }, []);
+
+  // Any 401 anywhere in the resource layer lands here exactly once.
+  useEffect(() => {
+    setUnauthorizedHandler(() => handleUnauthenticated({ fromLogout: false }));
+    return () => setUnauthorizedHandler(null);
+  }, [handleUnauthenticated]);
 
   /* ---------- generation observation ---------- */
 
@@ -284,6 +328,15 @@ export function App() {
     if (arrived) setLive(null);
   }, [live, conversationRes.data]);
 
+  // The optimistic user message retires once its durable id is painted.
+  useEffect(() => {
+    if (!optimistic?.serverId) return;
+    const arrived = (conversationRes.data?.messages ?? []).some(
+      (m) => m.id === optimistic.serverId,
+    );
+    if (arrived) setOptimistic(null);
+  }, [optimistic, conversationRes.data]);
+
   /* ---------- conversations ---------- */
 
   const newConversation = () => {
@@ -331,7 +384,7 @@ export function App() {
 
   const logout = () => {
     wrap(api<{ ok: boolean }>('/api/auth/logout', { method: 'POST' })).then(() => {
-      handleUnauthenticated();
+      handleUnauthenticated({ fromLogout: true });
     });
   };
 
@@ -347,9 +400,20 @@ export function App() {
     const text = input.trim();
     if (!text || !selection || !activeId || live) return;
     setInput('');
+    // Optimistic user message: painted now, reconciled by the server's
+    // userMessageId from the 202, rolled back with the draft on failure.
+    setOptimistic({
+      conversationId: activeId,
+      tempId: `tmp-${(optimisticCounter += 1)}`,
+      content: text,
+    });
     setLive({ id: 'pending', state: 'pending', content: '', reasoning: '' });
     wrap(
-      api<{ generationId: string; assistantMessageId: string }>('/api/generations', {
+      api<{
+        generationId: string;
+        assistantMessageId: string;
+        userMessageId: string;
+      }>('/api/generations', {
         method: 'POST',
         body: JSON.stringify({
           conversationId: activeId,
@@ -359,13 +423,17 @@ export function App() {
         }),
       }),
     )
-      .then(({ generationId, assistantMessageId }) => {
+      .then(({ generationId, assistantMessageId, userMessageId }) => {
+        setOptimistic((o) => (o ? { ...o, serverId: userMessageId } : o));
         observe(generationId, assistantMessageId);
       })
       .catch((e: Error) => {
+        setOptimistic(null);
         setLive(null);
-        void conversationRes.reload();
-        toast(e.message, 'error');
+        setInput(text); // the draft comes back exactly as typed
+        if (!(e instanceof ApiError) || !e.isUnauthenticated) {
+          toast(e.message, 'error');
+        }
       });
   };
 
@@ -412,309 +480,363 @@ export function App() {
   const generatingHere = generating && activeId !== null;
 
   return (
-    <main className={`app-shell${sidebarCollapsed ? ' collapsed' : ''}`}>
-      <aside className="sidebar" id="app-sidebar" aria-label="Sidebar">
-        <div className="sidebar-head">
-          <span className="brand">ChatGLM</span>
-          <div className="sidebar-head-icons">
-            <button
-              className="icon-btn"
-              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              onClick={() => {
-                setSidebarCollapsed((c) => {
-                  const next = !c;
-                  if (!next) requestAnimationFrame(() => focusFirstNav());
-                  return next;
-                });
-              }}
-            >
-              {sidebarCollapsed ? (
-                <PanelLeftOpen size={18} aria-hidden="true" />
+    <ErrorBoundary region="ChatGLM">
+      <main className={`app-shell${sidebarCollapsed ? ' collapsed' : ''}`}>
+        <ErrorBoundary region="Sidebar">
+          <aside className="sidebar" id="app-sidebar" aria-label="Sidebar">
+            <div className="sidebar-head">
+              <span className="brand">ChatGLM</span>
+              <div className="sidebar-head-icons">
+                <button
+                  className="icon-btn"
+                  aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                  onClick={() => {
+                    setSidebarCollapsed((c) => {
+                      const next = !c;
+                      if (!next) requestAnimationFrame(() => focusFirstNav());
+                      return next;
+                    });
+                  }}
+                >
+                  {sidebarCollapsed ? (
+                    <PanelLeftOpen size={18} aria-hidden="true" />
+                  ) : (
+                    <PanelLeftClose size={18} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+            <div className="sidebar-body">
+              <div className="sidebar-new">
+                <button className="new-chat-btn" onClick={newConversation}>
+                  <Plus size={16} aria-hidden="true" />
+                  <span>New chat</span>
+                </button>
+              </div>
+              <nav className="conversation-scroll" aria-label="Conversations">
+                <ul className="conversation-list">
+                  {conversations.map((c) => (
+                    <li key={c.id} className={c.id === activeId ? 'active' : ''}>
+                      <button
+                        className="convo-open"
+                        data-focus-nav={c.id === conversations[0]?.id ? '' : undefined}
+                        aria-current={c.id === activeId ? 'true' : undefined}
+                        aria-label={c.malformed ? 'Corrupted conversation' : c.title}
+                        onPointerEnter={(e) =>
+                          scheduleIntentPrefetch(e.currentTarget, `/api/conversations/${c.id}`)
+                        }
+                        onPointerLeave={(e) => cancelIntentPrefetch(e.currentTarget)}
+                        onClick={() => {
+                          openConversation(c.id);
+                          focusMain();
+                        }}
+                      >
+                        <MessageSquare size={16} className="convo-icon" aria-hidden="true" />
+                        <span className="convo-title">{c.malformed ? 'Corrupted' : c.title}</span>
+                        {!c.malformed && (
+                          <span className="convo-meta">{c.messageCount} messages</span>
+                        )}
+                      </button>
+                      <span className="convo-actions">
+                        <button
+                          className="icon-btn"
+                          aria-label="Rename"
+                          onClick={() => {
+                            setRenaming(c);
+                            setRenameValue(c.malformed ? '' : c.title);
+                          }}
+                        >
+                          <Pencil size={14} aria-hidden="true" />
+                        </button>
+                        <button
+                          className="icon-btn danger"
+                          aria-label="Delete"
+                          onClick={() => setDeleting(c)}
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                        </button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                {conversationsRes.pending && conversations.length === 0 && (
+                  <p className="sidebar-empty">Loading…</p>
+                )}
+                {!conversationsRes.pending && conversationsRes.error !== null && (
+                  <div className="sidebar-empty">
+                    <p>{conversationsRes.error}</p>
+                    <button className="btn" onClick={() => conversationsRes.reload()}>
+                      Try again
+                    </button>
+                  </div>
+                )}
+                {!conversationsRes.pending &&
+                  conversationsRes.error === null &&
+                  conversations.length === 0 && <p className="sidebar-empty">No chats yet</p>}
+              </nav>
+            </div>
+            <div className="sidebar-foot">
+              {showChangePassword ? (
+                <ChangePasswordScreen onDone={() => setShowChangePassword(false)} />
               ) : (
-                <PanelLeftClose size={18} aria-hidden="true" />
-              )}
-            </button>
-          </div>
-        </div>
-        <div className="sidebar-body">
-          <div className="sidebar-new">
-            <button className="new-chat-btn" onClick={newConversation}>
-              <Plus size={16} aria-hidden="true" />
-              <span>New chat</span>
-            </button>
-          </div>
-          <nav className="conversation-scroll" aria-label="Conversations">
-            <ul className="conversation-list">
-              {conversations.map((c) => (
-                <li key={c.id} className={c.id === activeId ? 'active' : ''}>
+                <>
                   <button
-                    className="convo-open"
-                    data-focus-nav={c.id === conversations[0]?.id ? '' : undefined}
-                    aria-current={c.id === activeId ? 'true' : undefined}
-                    aria-label={c.malformed ? 'Corrupted conversation' : c.title}
-                    onPointerEnter={(e) =>
-                      scheduleIntentPrefetch(e.currentTarget, `/api/conversations/${c.id}`)
-                    }
-                    onPointerLeave={(e) => cancelIntentPrefetch(e.currentTarget)}
-                    onClick={() => {
-                      openConversation(c.id);
-                      focusMain();
-                    }}
+                    className="user-chip"
+                    aria-label="Change password"
+                    onClick={() => setShowChangePassword(true)}
                   >
-                    <MessageSquare size={16} className="convo-icon" aria-hidden="true" />
-                    <span className="convo-title">{c.malformed ? 'Corrupted' : c.title}</span>
-                    {!c.malformed && <span className="convo-meta">{c.messageCount} messages</span>}
+                    <span className="avatar">{auth.user.username.slice(0, 2)}</span>
+                    <span className="user-name">{auth.user.username}</span>
                   </button>
-                  <span className="convo-actions">
+                  <button className="icon-btn" aria-label="Log out" onClick={logout}>
+                    <LogOut size={16} aria-hidden="true" />
+                  </button>
+                </>
+              )}
+            </div>
+          </aside>
+        </ErrorBoundary>
+
+        <ErrorBoundary region="Chat">
+          <section className="chat-pane">
+            <header className="chat-header">
+              <h1 className="chat-title" data-focus-main="" tabIndex={-1}>
+                {activeConversation
+                  ? activeConversation.malformed
+                    ? 'Corrupted'
+                    : activeConversation.title
+                  : ''}
+              </h1>
+              <div className="chat-header-actions">
+                {activeId && activeConversation && !activeConversation.malformed && (
+                  <>
                     <button
                       className="icon-btn"
                       aria-label="Rename"
                       onClick={() => {
-                        setRenaming(c);
-                        setRenameValue(c.malformed ? '' : c.title);
+                        setRenaming(activeConversation);
+                        setRenameValue(activeConversation.title);
                       }}
                     >
-                      <Pencil size={14} aria-hidden="true" />
+                      <Pencil size={16} aria-hidden="true" />
                     </button>
                     <button
                       className="icon-btn danger"
                       aria-label="Delete"
-                      onClick={() => setDeleting(c)}
+                      onClick={() => setDeleting(activeConversation)}
                     >
-                      <Trash2 size={14} aria-hidden="true" />
+                      <Trash2 size={16} aria-hidden="true" />
                     </button>
-                  </span>
-                </li>
-              ))}
-            </ul>
-            {conversations.length === 0 && <p className="sidebar-empty">No chats yet</p>}
-          </nav>
-        </div>
-        <div className="sidebar-foot">
-          {showChangePassword ? (
-            <ChangePasswordScreen onDone={() => setShowChangePassword(false)} />
-          ) : (
-            <>
-              <button
-                className="user-chip"
-                aria-label="Change password"
-                onClick={() => setShowChangePassword(true)}
-              >
-                <span className="avatar">{auth.user.username.slice(0, 2)}</span>
-                <span className="user-name">{auth.user.username}</span>
-              </button>
-              <button className="icon-btn" aria-label="Log out" onClick={logout}>
-                <LogOut size={16} aria-hidden="true" />
-              </button>
-            </>
-          )}
-        </div>
-      </aside>
-
-      <section className="chat-pane">
-        <header className="chat-header">
-          <h1 className="chat-title" data-focus-main="" tabIndex={-1}>
-            {activeConversation
-              ? activeConversation.malformed
-                ? 'Corrupted'
-                : activeConversation.title
-              : ''}
-          </h1>
-          <div className="chat-header-actions">
-            {activeId && activeConversation && !activeConversation.malformed && (
-              <>
-                <button
-                  className="icon-btn"
-                  aria-label="Rename"
-                  onClick={() => {
-                    setRenaming(activeConversation);
-                    setRenameValue(activeConversation.title);
-                  }}
-                >
-                  <Pencil size={16} aria-hidden="true" />
-                </button>
-                <button
-                  className="icon-btn danger"
-                  aria-label="Delete"
-                  onClick={() => setDeleting(activeConversation)}
-                >
-                  <Trash2 size={16} aria-hidden="true" />
-                </button>
-              </>
-            )}
-          </div>
-        </header>
-
-        <div
-          className="transcript"
-          ref={transcriptRef}
-          onScroll={onTranscriptScroll}
-          tabIndex={-1}
-          data-focus-transcript=""
-        >
-          <div className="transcript-inner">
-            {!activeId && (
-              <div className="empty-state">
-                <h2>ChatGLM</h2>
-                <p>Pick a chat or start a new one</p>
+                  </>
+                )}
               </div>
-            )}
-            {malformedActive && (
-              <div className="malformed-note">
-                <h2>This chat can’t be opened</h2>
-                <p>
-                  Its file on disk is damaged, so ChatGLM won’t touch it. You can still delete it.
-                </p>
-                <button
-                  className="btn danger"
-                  onClick={() => setDeleting(activeConversation ?? null)}
-                >
-                  Delete
-                </button>
-              </div>
-            )}
-            {activeId && messages && (
-              <>
-                {messages.map((m) => {
-                  // While streaming, the live block owns this reply; the
-                  // persisted partial row (server checkpoints) stays hidden.
-                  if (live && !isTerminal(live.state) && live.assistantMessageId === m.id) {
-                    return null;
-                  }
-                  return (
-                    <div key={m.id} className={`msg msg-${m.role}`}>
-                      {m.role === 'user' ? (
-                        <div className="bubble">{m.content}</div>
-                      ) : (
-                        <>
-                          {m.role === 'assistant' && m.reasoning !== undefined && (
-                            <details className="reasoning">
-                              <summary>Thinking</summary>
-                              <p className="reasoning-body">{m.reasoning}</p>
-                            </details>
-                          )}
-                          {m.role === 'assistant' ? (
-                            <Markdown text={m.content} />
-                          ) : (
-                            <div className="msg-assistant-body">{m.content}</div>
-                          )}
-                          {m.role === 'assistant' &&
-                            m.status !== undefined &&
-                            m.status !== 'complete' && (
-                              <span className={`status-chip status-${m.status}`}>{m.status}</span>
-                            )}
-                        </>
-                      )}
-                    </div>
-                  );
-                })}
-                {live && (
-                  <div className="live-block msg">
-                    {live.reasoning.length > 0 && (
-                      <details
-                        className={`reasoning${isTerminal(live.state) ? '' : ' shimmer'}`}
-                        open
-                      >
-                        <summary>Thinking</summary>
-                        <p className="reasoning-body">{live.reasoning}</p>
-                      </details>
-                    )}
-                    <div className="msg-assistant-body">
-                      {live.content}
-                      {!isTerminal(live.state) && <span className="cursor" aria-hidden="true" />}
-                    </div>
+            </header>
+
+            <div
+              className="transcript"
+              ref={transcriptRef}
+              onScroll={onTranscriptScroll}
+              tabIndex={-1}
+              data-focus-transcript=""
+            >
+              <div className="transcript-inner">
+                {!activeId && (
+                  <div className="empty-state">
+                    <h2>ChatGLM</h2>
+                    <p>Pick a chat or start a new one</p>
                   </div>
                 )}
-              </>
-            )}
-          </div>
-        </div>
+                {activeId &&
+                  messages === undefined &&
+                  conversationRes.pending &&
+                  !malformedActive && <p className="transcript-loading">Loading…</p>}
+                {activeId &&
+                  messages === undefined &&
+                  conversationRes.error !== null &&
+                  !malformedActive && (
+                    <div className="region-error" role="alert">
+                      <p className="region-error-title">This chat didn’t load</p>
+                      <p className="region-error-region">{conversationRes.error}</p>
+                      <button className="btn" onClick={() => conversationRes.reload()}>
+                        Try again
+                      </button>
+                    </div>
+                  )}
+                {malformedActive && (
+                  <div className="malformed-note">
+                    <h2>This chat can’t be opened</h2>
+                    <p>
+                      Its file on disk is damaged, so ChatGLM won’t touch it. You can still delete
+                      it.
+                    </p>
+                    <button
+                      className="btn danger"
+                      onClick={() => setDeleting(activeConversation ?? null)}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                )}
+                {activeId && messages && (
+                  <>
+                    {messages.map((m) => {
+                      // While streaming, the live block owns this reply; the
+                      // persisted partial row (server checkpoints) stays hidden.
+                      if (live && !isTerminal(live.state) && live.assistantMessageId === m.id) {
+                        return null;
+                      }
+                      return (
+                        <div key={m.id} className={`msg msg-${m.role}`}>
+                          {m.role === 'user' ? (
+                            <div className="bubble">{m.content}</div>
+                          ) : (
+                            <>
+                              {m.role === 'assistant' && m.reasoning !== undefined && (
+                                <details className="reasoning">
+                                  <summary>Thinking</summary>
+                                  <p className="reasoning-body">{m.reasoning}</p>
+                                </details>
+                              )}
+                              {m.role === 'assistant' ? (
+                                <Markdown text={m.content} />
+                              ) : (
+                                <div className="msg-assistant-body">{m.content}</div>
+                              )}
+                              {m.role === 'assistant' &&
+                                m.status !== undefined &&
+                                m.status !== 'complete' && (
+                                  <span className={`status-chip status-${m.status}`}>
+                                    {m.status}
+                                  </span>
+                                )}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {optimistic !== null && optimistic.conversationId === activeId && (
+                      <div className="msg msg-user" key={optimistic.tempId}>
+                        <div className="bubble">{optimistic.content}</div>
+                      </div>
+                    )}
+                    {live && (
+                      <div className="live-block msg">
+                        {live.reasoning.length > 0 && (
+                          <details
+                            className={`reasoning${isTerminal(live.state) ? '' : ' shimmer'}`}
+                            open
+                          >
+                            <summary>Thinking</summary>
+                            <p className="reasoning-body">{live.reasoning}</p>
+                          </details>
+                        )}
+                        <div className="msg-assistant-body">
+                          {live.content}
+                          {!isTerminal(live.state) && (
+                            <span className="cursor" aria-hidden="true" />
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
 
-        {showJump && (
-          <button
-            className="jump-latest"
-            onClick={() => {
-              if (transcriptRef.current) intent.jumpToLatest(transcriptRef.current);
-            }}
-          >
-            <ArrowDown size={14} aria-hidden="true" />
-            Latest
-          </button>
-        )}
-
-        <div className="composer">
-          <div className="composer-inner">
-            <ModelSelector groups={groups} selection={selection} onSelect={selectModel} />
-            <textarea
-              className="composer-input"
-              placeholder="Message"
-              value={input}
-              rows={1}
-              disabled={!activeId || malformedActive || generatingHere}
-              aria-label="Message"
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-            />
-            {generatingHere ? (
-              <button className="stop-btn" aria-label="Stop" onClick={cancel}>
-                <Square size={14} aria-hidden="true" />
-              </button>
-            ) : (
+            {showJump && (
               <button
-                className="send-btn"
-                aria-label="Send"
-                disabled={!input.trim() || !selection || !activeId || malformedActive}
-                onClick={send}
+                className="jump-latest"
+                onClick={() => {
+                  if (transcriptRef.current) intent.jumpToLatest(transcriptRef.current);
+                }}
               >
-                <ArrowUp size={16} aria-hidden="true" />
+                <ArrowDown size={14} aria-hidden="true" />
+                Latest
               </button>
             )}
+
+            <div className="composer">
+              <div className="composer-inner">
+                <ModelSelector
+                  groups={groups}
+                  selection={selection}
+                  onSelect={selectModel}
+                  pending={modelsRes.pending}
+                />
+                <textarea
+                  className="composer-input"
+                  placeholder="Message"
+                  value={input}
+                  rows={1}
+                  disabled={!activeId || malformedActive || generatingHere}
+                  aria-label="Message"
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      send();
+                    }
+                  }}
+                />
+                {generatingHere ? (
+                  <button className="stop-btn" aria-label="Stop" onClick={cancel}>
+                    <Square size={14} aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button
+                    className="send-btn"
+                    aria-label="Send"
+                    disabled={!input.trim() || !selection || !activeId || malformedActive}
+                    onClick={send}
+                  >
+                    <ArrowUp size={16} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              {generatingHere && (
+                <p className="composer-note">Generating — the composer is locked</p>
+              )}
+            </div>
+          </section>
+        </ErrorBoundary>
+
+        <Modal title="Rename chat" open={renaming !== null} onClose={() => setRenaming(null)}>
+          <h2>Rename</h2>
+          <input
+            className="composer-input"
+            style={{ width: '100%' }}
+            value={renameValue}
+            aria-label="Name"
+            onChange={(e) => setRenameValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submitRename();
+            }}
+          />
+          <div className="modal-actions" style={{ marginTop: 16 }}>
+            <button className="btn" onClick={() => setRenaming(null)}>
+              Cancel
+            </button>
+            <button className="btn primary" onClick={submitRename}>
+              Save
+            </button>
           </div>
-          {generatingHere && <p className="composer-note">Generating — the composer is locked</p>}
-        </div>
-      </section>
+        </Modal>
 
-      <Modal title="Rename chat" open={renaming !== null} onClose={() => setRenaming(null)}>
-        <h2>Rename</h2>
-        <input
-          className="composer-input"
-          style={{ width: '100%' }}
-          value={renameValue}
-          aria-label="Name"
-          onChange={(e) => setRenameValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') submitRename();
-          }}
-        />
-        <div className="modal-actions" style={{ marginTop: 16 }}>
-          <button className="btn" onClick={() => setRenaming(null)}>
-            Cancel
-          </button>
-          <button className="btn primary" onClick={submitRename}>
-            Save
-          </button>
-        </div>
-      </Modal>
+        <Modal title="Delete chat" open={deleting !== null} onClose={() => setDeleting(null)}>
+          <h2>Delete</h2>
+          <p>This chat and its messages will be removed. This can’t be undone.</p>
+          <div className="modal-actions">
+            <button className="btn" onClick={() => setDeleting(null)}>
+              Cancel
+            </button>
+            <button className="btn danger" onClick={confirmDelete}>
+              Delete
+            </button>
+          </div>
+        </Modal>
 
-      <Modal title="Delete chat" open={deleting !== null} onClose={() => setDeleting(null)}>
-        <h2>Delete</h2>
-        <p>This chat and its messages will be removed. This can’t be undone.</p>
-        <div className="modal-actions">
-          <button className="btn" onClick={() => setDeleting(null)}>
-            Cancel
-          </button>
-          <button className="btn danger" onClick={confirmDelete}>
-            Delete
-          </button>
-        </div>
-      </Modal>
-
-      <ToastRegion />
-    </main>
+        <ToastRegion />
+      </main>
+    </ErrorBoundary>
   );
 }

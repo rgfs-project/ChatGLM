@@ -19,9 +19,16 @@ export interface ModelSelectorProps {
   groups: ModelGroupDTO[];
   selection: ModelSelection | null;
   onSelect: (s: ModelSelection) => void;
+  /** True while the first model list is still loading (Phase 8). */
+  pending?: boolean;
 }
 
-export function ModelSelector({ groups, selection, onSelect }: ModelSelectorProps): JSX.Element {
+export function ModelSelector({
+  groups,
+  selection,
+  onSelect,
+  pending = false,
+}: ModelSelectorProps): JSX.Element {
   const [open, setOpen] = useState(false);
   const [focusIndex, setFocusIndex] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -91,7 +98,14 @@ export function ModelSelector({ groups, selection, onSelect }: ModelSelectorProp
     }
   }, [open, effectiveFocus]);
 
-  const label = selection ? selection.model : 'Select model';
+  // Empty state is honest about which of the two it is (Phase 8).
+  const label = selection
+    ? selection.model
+    : options.length === 0
+      ? pending
+        ? 'Loading…'
+        : 'No models available'
+      : 'Select model';
   const currentGroup = groups.find((g) => g.providerId === selection?.providerId);
   const busy = options.length === 0;
 

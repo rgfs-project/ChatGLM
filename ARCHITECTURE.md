@@ -6,8 +6,8 @@
 
 ## Status
 
-**Current phase**: Phase 7 — Core UI (complete)
-**Next phase**: Phase 8 — State and Loading
+**Current phase**: Phase 8 — State and Loading (complete)
+**Next phase**: Phase 9 — Admin
 
 ## System Overview
 
@@ -249,6 +249,35 @@ other sessions).
 
 ## Client UI (Phase 7)
 
+### Data layer (Phase 8, INV-23)
+
+One hand-rolled request mechanism, `src/client/resource.ts`, serves the
+whole client — no per-component fetch variants, no TanStack Query (the
+layer is small, fully testable, and shaped exactly to this app's needs:
+resource GETs with a cache; mutations stay explicit `api()` calls).
+
+- Request ownership: every request carries a per-path generation number;
+  only the newest generation writes the cache or paints. A reordered or
+  late response is rejected and its superseded request is aborted.
+- Deduplication: identical in-flight GETs join one request (Strict Mode
+  double-mount, prefetch racing a real fetch); reference-counted, so a
+  shared request dies only when its last owner leaves.
+- Cold start races the session check with the model list and the
+  conversation list (render-as-you-fetch); 401s from the racing requests
+  are discarded, painted data is dropped when auth is lost, and the
+  unauthorized funnel moves the app to the login screen exactly once.
+- Session expiry mid-use keeps the open conversation id and the composer
+  draft in memory; after re-login the user returns to the same
+  conversation. Explicit logout clears both and the cache: the next user
+  starts clean.
+- The user message paints optimistically with a client-temporary id,
+  reconciles to the server's `userMessageId` from the 202, and rolls
+  back with the draft restored and an error shown on failure.
+- `pending` flips true only after 200 ms with nothing to paint, so
+  loading states never flash on fast networks (docs/RESPECTIVE.md).
+- Error boundaries at the shell, sidebar, and transcript levels contain
+  a crash to one region and offer a retry that remounts it.
+
 ### Rendering pipeline
 
 Assistant Markdown renders through one shared component,
@@ -325,7 +354,7 @@ name the invariant id in their title.
 | INV-21 | Restart finalizes non-terminal generations | 6 | `generations/checkpoints.ts` finalizeInterrupted (idempotent via hasAssistantMessage) in `index.ts` boot | `src/server/streaming.test.ts` |
 | INV-31 | Reduced motion fully stops non-essential animation | 6 | `client/styles.css` prefers-reduced-motion block + auto-scroll guard in `App.tsx` | E2E visual check (Phase 14 formal audit) |
 | INV-22 | Rendered Markdown never executes script/HTML | 7 | `client/Markdown.tsx` (react-markdown + remark-gfm, raw HTML disabled and escaped; URL transform strips `javascript:`/`data:`; links carry `noopener noreferrer`) | `src/client/markdown.test.tsx` |
-| INV-23 | Stale response never overwrites newer state | 8 | Pending | Pending |
+| INV-23 | Stale response never overwrites newer state | 8 | `client/resource.ts` (per-path generations; superseded requests aborted and rejected) | `src/client/state-loading.test.tsx` |
 | INV-24 | Admin auth enforced server-side | 9 | Pending | Pending |
 | INV-25 | Secrets are write-only | 9 | Pending | Pending |
 | INV-26 | Always at least one active admin | 9 | Pending | Pending |
@@ -340,4 +369,4 @@ name the invariant id in their title.
 Phase reports are delivered at the end of each phase per contracts §10 and
 stored in the git history (commit messages and tags).
 
-**Status**: Phases 1–7 complete.
+**Status**: Phases 1–8 complete.

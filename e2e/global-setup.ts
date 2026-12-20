@@ -25,13 +25,15 @@ export interface E2EState {
 /**
  * Slow, deterministic stream: 12 chunks. The first chunk holds for 2.5 s so
  * the visual-regression screenshot can capture a mid-stream frame (reasoning
- * open, cursor, "Hello") with deterministic content; the rest step ~120 ms.
+ * open, cursor, "Hello") with deterministic content; the second holds for
+ * 800 ms so the cancel test has a wide, deterministic window after "part1";
+ * the rest step ~120 ms.
  */
 const E2E_SCRIPT = [
   { reasoning: 'thinking', delayMs: 40 },
   ...Array.from({ length: 12 }, (_, i) => ({
     content: i === 0 ? 'Hello' : i === 11 ? ' world' : ` part${i}`,
-    delayMs: i === 0 ? 2500 : 120,
+    delayMs: i === 0 ? 2500 : i === 1 ? 800 : 120,
   })),
 ];
 
