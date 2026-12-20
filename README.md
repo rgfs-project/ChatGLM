@@ -1,0 +1,88 @@
+# ChatGLM
+
+A self-hosted, multi-user chat application with canonical Markdown storage, multi-provider LLM support, and a privacy-first architecture.
+
+Built from the plan in [ChatDS-Plan](https://github.com/rgfs-project/ChatDS-Plan) (mirrored here: [PLAN.md](PLAN.md), [.Phases/](.Phases/)). The authoritative specification is [.Phases/00-contracts.md](.Phases/00-contracts.md).
+
+## Key Principles
+
+- **Markdown is canonical** — Conversations are structured Markdown files you can read, edit, and back up
+- **Server-owned generation** — The server manages the LLM lifecycle; the browser is a thin client
+- **Local-first** — Single-process, single-host deployment; all state under one `data/` directory you control
+- **Multi-user** — Isolated per-user data directories with authentication and authorization
+- **Provider-agnostic** — llama.cpp, OpenAI-compatible endpoints, and more
+
+## Tech Stack
+
+- **Frontend**: React 19 + TypeScript + Vite
+- **Backend**: Node 22 + Express 5 + TypeScript
+- **Storage**: Filesystem (Markdown + JSON)
+- **Streaming**: Server-Sent Events (SSE)
+- **Testing**: Vitest, Supertest, Playwright
+
+## Getting Started
+
+Prerequisites: Node.js 22+, npm 10+.
+
+```bash
+npm ci
+cp .env.example .env
+npm run dev
+```
+
+- `npm run dev` — client + server with hot reload
+- `npm test` — unit + integration tests
+- `npm run build && npm start` — production build and run
+- `npm run verify` — build + real-server smoke verification
+- `npm run typecheck` / `npm run lint` / `npm run format:check` — quality gates
+
+## Data Storage
+
+All persistent state lives under `data/`. Back up the entire directory; `index/` and `users.index.json` are derived and rebuildable. Single-process deployment only: no multi-host coordination is supported.
+
+```
+data/
+├── <user-uuid>/
+│   ├── user.json                    # Account record
+│   ├── chats/<conversation-uuid>.md # Canonical conversations
+│   ├── attachments/<uuid>/          # File attachments
+│   └── index/chats.json             # Derived index (rebuildable)
+└── _system/
+    ├── users.index.json             # Derived username → UUID map
+    ├── sessions/                    # Server-side sessions
+    ├── generations/                 # Disposable generation checkpoints
+    ├── providers.json               # Provider configuration (contains secrets)
+    ├── settings.json                # Admin settings
+    └── audit/                       # Admin audit log
+```
+
+## Documentation
+
+- [PLAN.md](PLAN.md) — Implementation strategy and phase overview
+- [docs/DESIGN.md](docs/DESIGN.md) — Design decisions and visual direction
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Architecture and invariant register
+- [VIBE.md](VIBE.md) — Guidance for AI-assisted development
+- [.Phases/00-contracts.md](.Phases/00-contracts.md) — Authoritative system specification
+
+## Skills to load during development
+
+Every session (human- or AI-driven) should apply these checks at the listed stages:
+
+| When | Skill | What it catches |
+|------|-------|-----------------|
+| Before UI work | `design-critique` | Nested containers, ALL-CAPS, dot separators, too many colors |
+| Before UI work | `frontend-design` | AI-generated design tells, typography defaults |
+| Before UI work | `accessibility-review` | WCAG violations, contrast, focus management |
+| Before coding | `architecture` | ADRs, trade-off documentation |
+| Before coding | `system-design` | Requirements, scaling, component boundaries |
+| Before coding | `testing-strategy` | Test pyramid, coverage gaps |
+| During coding | `code-review` | Security, performance, correctness |
+| Before ship | `deploy-checklist` | Pre-deployment verification |
+
+## Security
+
+Argon2id password hashing, session tokens hashed at rest, CSRF protection on all state-changing routes, SSRF protection for provider endpoints, content sniffing for uploads, strict CSP headers, rate limiting. See [Phase 12](.Phases/phase-12-security-hardening.md).
+
+## License
+
+MIT

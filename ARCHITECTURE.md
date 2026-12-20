@@ -1,0 +1,131 @@
+# ChatGLM Architecture
+
+> Updated at the end of each phase. Maps every invariant to its enforcement
+> location and test coverage. The authoritative specification is
+> [.Phases/00-contracts.md](.Phases/00-contracts.md).
+
+## Status
+
+**Current phase**: Phase 1 — Foundation (complete)
+**Next phase**: Phase 2 — llama.cpp and Chat
+
+## System Overview
+
+ChatGLM is a self-hosted, multi-user chat application with:
+
+- **Canonical Markdown storage** — Conversations are human-readable Markdown files
+- **Server-owned generation** — The server manages the LLM lifecycle, not the browser
+- **Multi-provider support** — llama.cpp and OpenAI-compatible endpoints
+- **Single-process deployment** — No distributed coordination; `data/` is the persistent boundary
+
+## Repository Layout
+
+```
+src/
+├── client/          # React 19 + Vite frontend (thin client)
+├── server/          # Node 22 + Express 5 backend
+└── shared/          # Types and contracts shared by both (@shared/*)
+scripts/             # verify, CLI tools
+data/                # Persistent state (gitignored except .gitkeep)
+.Phases/             # Phase prompts and the authoritative contracts
+docs/                # Design docs and component documentation
+```
+
+## HTTP Conventions
+
+- JSON only (SSE and attachment bytes are the exceptions)
+- Strict request validation (Zod `strictObject`); unknown fields rejected (INV-02)
+- Explicit response DTOs; internal records never spread into responses (INV-03)
+- Canonical error contract: `{ "error": { "code", "message", "details?" } }` (INV-01)
+- Cross-user access → `404`, never `403`
+- Express 5 native async error handling; no wrapper libraries
+
+### Error middleware
+
+Every failure lands in one error handler (`src/server/app.ts`): `AppError` → its
+mapped status; body-parser 413 → `PAYLOAD_TOO_LARGE`; malformed JSON →
+`VALIDATION`; anything else is logged (with internals) server-side and returned
+as `INTERNAL` with no internals exposed.
+
+## Logging
+
+Structured JSON lines (`src/server/logger.ts`) with level control via
+`LOG_LEVEL`. Fields whose names look like secrets, tokens, cookies, or
+passwords are redacted before output, at every level.
+
+## Configuration
+
+`src/server/config.ts` validates the environment once at boot and fails fast:
+`PORT`, `DATA_DIR`, `NODE_ENV`, `LOG_LEVEL`. `.env.example` documents every
+variable with safe defaults.
+
+## Storage Layout
+
+**Status**: N/A until Phase 3. `data/` exists as a boundary; nothing writes to
+it yet.
+
+## Generation Lifecycle
+
+**Status**: N/A until Phase 2.
+
+States: `pending → streaming → (completed | cancelled | failed | timed_out | interrupted)`
+
+## Authentication & Authorization
+
+**Status**: N/A until Phase 4.
+
+## Provider Architecture
+
+**Status**: N/A until Phase 2 (single provider), Phase 5 (multi-provider).
+
+## Security
+
+**Status**: Basic hardening present (no `x-powered-by`, JSON body limits,
+error-leak prevention). Full security pass in Phase 12.
+
+## Invariant Register
+
+Each invariant is enforced in code and covered by at least one test. Tests
+name the invariant id in their title.
+
+| ID | Invariant | Phase | Enforcement | Test File(s) |
+|----|-----------|-------|-------------|--------------|
+| INV-01 | Canonical error contract; unhandled → INTERNAL | 1 | `src/server/app.ts` error middleware | `src/server/app.test.ts` |
+| INV-02 | Request schema validation; unknown fields rejected | 1 | `src/server/validation.ts` | `src/server/app.test.ts` |
+| INV-03 | Explicit DTOs; no secrets in responses | 1 | `src/server/routes/health.ts` (explicit DTO) | `src/server/app.test.ts` |
+| INV-04 | Provider credentials never reach browser | 2 | Pending | Pending |
+| INV-05 | Generation reaches exactly one terminal state | 2 | Pending | Pending |
+| INV-06 | SSE disconnect never cancels generation | 2 | Pending | Pending |
+| INV-07 | Assistant message written exactly once | 3 | Pending | Pending |
+| INV-08 | User message durable before 202 | 3 | Pending | Pending |
+| INV-09 | formatVersion: 1 round-trips exactly | 3 | Pending | Pending |
+| INV-10 | Malformed conversations never modified | 3 | Pending | Pending |
+| INV-11 | Index is derived: deleting it loses nothing | 3 | Pending | Pending |
+| INV-12 | No request-controlled paths; all inside DATA_DIR | 3 | Pending | Pending |
+| INV-13 | At most one non-terminal generation per conversation | 3 | Pending | Pending |
+| INV-14 | Identity from server-side state only | 3 | Pending | Pending |
+| INV-15 | Cross-user access → 404 | 4 | Pending | Pending |
+| INV-16 | CSRF token on state-changing routes | 4 | Pending | Pending |
+| INV-17 | Privilege reduction revokes sessions | 4 | Pending | Pending |
+| INV-18 | Only validated (providerId, modelId) sent to provider | 5 | Pending | Pending |
+| INV-19 | SSRF validation on every provider request | 5 | Pending | Pending |
+| INV-20 | SSE replay never silently skips; resync on gap | 6 | Pending | Pending |
+| INV-21 | Restart finalizes non-terminal generations | 6 | Pending | Pending |
+| INV-22 | Rendered Markdown never executes script/HTML | 7 | Pending | Pending |
+| INV-23 | Stale response never overwrites newer state | 8 | Pending | Pending |
+| INV-24 | Admin auth enforced server-side | 9 | Pending | Pending |
+| INV-25 | Secrets are write-only | 9 | Pending | Pending |
+| INV-26 | Always at least one active admin | 9 | Pending | Pending |
+| INV-27 | Attachment bytes never served as executable | 11 | Pending | Pending |
+| INV-28 | Attachment paths never derive from filename | 11 | Pending | Pending |
+| INV-29 | Auth endpoints are rate-limited | 4 | Pending | Pending |
+| INV-30 | Focus is managed on route/overlay changes | 7 | Pending | Pending |
+| INV-31 | Reduced motion fully stops non-essential animation | 6 | Pending | Pending |
+| INV-32 | No one-or-two-frame flash states on load | 14 | Pending | Pending |
+
+## Phase Reports
+
+Phase reports are delivered at the end of each phase per contracts §10 and
+stored in the git history (commit messages and tags).
+
+**Status**: Phase 1 complete.

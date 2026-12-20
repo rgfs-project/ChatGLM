@@ -1,0 +1,52 @@
+import { ErrorCode, type ApiErrorBody } from '@shared/errors.js';
+
+/** HTTP status for every error code (contracts §5 table). */
+const HTTP_STATUS: Record<ErrorCode, number> = {
+  [ErrorCode.VALIDATION]: 400,
+  [ErrorCode.NOT_FOUND]: 404,
+  [ErrorCode.PAYLOAD_TOO_LARGE]: 413,
+  [ErrorCode.INTERNAL]: 500,
+};
+
+/**
+ * Application error. `message` must be human-readable and safe (no stack
+ * traces, paths, upstream bodies, or secrets). `details` is optional and
+ * equally safe.
+ */
+export class AppError extends Error {
+  readonly code: ErrorCode;
+  readonly details?: Record<string, unknown>;
+
+  constructor(code: ErrorCode, message: string, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'AppError';
+    this.code = code;
+    this.details = details;
+  }
+
+  get status(): number {
+    return HTTP_STATUS[this.code];
+  }
+
+  toBody(): ApiErrorBody {
+    return this.details
+      ? { error: { code: this.code, message: this.message, details: this.details } }
+      : { error: { code: this.code, message: this.message } };
+  }
+}
+
+export function notFound(message = 'Not found'): AppError {
+  return new AppError(ErrorCode.NOT_FOUND, message);
+}
+
+export function internal(message = 'Internal server error'): AppError {
+  return new AppError(ErrorCode.INTERNAL, message);
+}
+
+export function validation(message: string, details?: Record<string, unknown>): AppError {
+  return new AppError(ErrorCode.VALIDATION, message, details);
+}
+
+export function badRequest(message: string, details?: Record<string, unknown>): AppError {
+  return new AppError(ErrorCode.VALIDATION, message, details);
+}
