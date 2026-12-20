@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LogOut,
+  Menu,
   MessageSquare,
   ShieldCheck,
+  PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -35,7 +37,7 @@ import { Markdown } from './Markdown.js';
 import { ModelSelector, type ModelSelection } from './ModelSelector.js';
 import { ToastRegion, toast } from './toasts.js';
 
-import { focusFirstNav, focusMain, focusTranscript } from './focus.js';
+import { focusFirstNav, focusMain, focusTranscript, trapFocus } from './focus.js';
 import { ScrollIntentController, type ScrollBox } from './scrollIntent.js';
 
 /** Optimistic user message (Phase 8): shown instantly, reconciled by the
@@ -75,7 +77,17 @@ export function App() {
   // Phase 9: the admin section lives in the same shell; leaving it returns
   // to the conversation (and vice versa) without losing state.
   const [adminView, setAdminView] = useState<AdminView | null>(null);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  // Sidebar modes (reference layout): expanded labeled sidebar by default —
+  // collapse to the icon rail on demand, hide entirely when not needed.
+  const [sidebarMode, setSidebarMode] = useState<'rail' | 'expanded' | 'hidden'>('expanded');
+  // Phase 10: below the 820px breakpoint the sidebar is a modal drawer.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [isDrawerLayout, setIsDrawerLayout] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(max-width: 819px)').matches,
+  );
   const [activeId, setActiveId] = useState<string | null>(null);
   const [live, setLive] = useState<LiveGeneration | null>(null);
   const [optimistic, setOptimistic] = useState<OptimisticMessage | null>(null);
@@ -85,6 +97,10 @@ export function App() {
   const [deleting, setDeleting] = useState<ConversationSummaryDTO | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
+  // Phase 10: drawer trigger and the inert-marked background pane.
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const chatPaneRef = useRef<HTMLElement>(null);
+  const sidebarElementRef = useRef<HTMLElement>(null);
 
   // Model selection: per conversation, falling back to the user's last.
   const [lastModel, setLastModel] = useState<ModelSelection | null>(null);
@@ -185,6 +201,91 @@ export function App() {
     intent.contentGrew(asBox());
   }, [live?.content, live?.reasoning, conversationRes.data, intent, asBox]);
 
+  /* ---------- responsive shell (Phase 10) ---------- */
+
+  // The breakpoint is CSS's (820px); this mirror only drives what CSS cannot
+  // express: whether the drawer trigger renders and whether the drawer
+  // behaviors (trap, inert, dismissal) are active. Crossing back to the
+  // desktop layout closes a drawer that would otherwise be stranded.
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 819px)');
+    const onChange = () => {
+      setIsDrawerLayout(mq.matches);
+      if (!mq.matches) setDrawerOpen(false);
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  // Open drawer = modal: the chat pane is inert (background content is not
+  // focusable, clickable, or exposed to assistive tech), Tab cycles inside
+  // the sidebar, Escape and the backdrop dismiss, and focus returns to the
+  // menu trigger. Cleanup order matters: inert must lift before the trap
+  // restores focus, or the restore would land on an inert element.
+  useEffect(() => {
+    if (!drawerOpen || !isDrawerLayout) return;
+    const sidebar = sidebarElementRef.current;
+    const pane = chatPaneRef.current;
+    if (!sidebar || !pane) return;
+    pane.setAttribute('inert', '');
+    const release = trapFocus(sidebar, menuBtnRef.current);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      pane.removeAttribute('inert');
+      release();
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [drawerOpen, isDrawerLayout]);
+
+  // Viewport resizes are never scroll intent (Phase 10): a pinned view
+  // re-anchors to the new bottom, an unpinned view keeps its position.
+  useEffect(() => {
+    const onResize = () => intent.viewportResize(transcriptRef.current);
+    window.addEventListener('resize', onResize);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      vv?.removeEventListener('resize', onResize);
+    };
+  }, [intent]);
+
+  // iOS Safari keyboard: interactive-widget=resizes-content is not supported
+  // and 100dvh cannot follow the visual viewport, so CSS alone would leave
+  // the composer behind the keyboard. While a keyboard visibly shrinks the
+  // visual viewport (and the user has not pinch-zoomed), pin the app height
+  // to it via html[data-keyboard] + --vv-h. Chromium/Android never enters
+  // the branch: resizes-content already shrinks the layout viewport, so the
+  // inset stays ~0.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const apply = () => {
+      const root = document.documentElement;
+      const inset = window.innerHeight - vv.height - vv.offsetTop;
+      const keyboardOpen = vv.scale <= 1 && inset > 60;
+      if (keyboardOpen) {
+        root.setAttribute('data-keyboard', '');
+        root.style.setProperty('--vv-h', `${vv.height}px`);
+      } else {
+        root.removeAttribute('data-keyboard');
+        root.style.removeProperty('--vv-h');
+      }
+    };
+    vv.addEventListener('resize', apply);
+    vv.addEventListener('scroll', apply);
+    return () => {
+      vv.removeEventListener('resize', apply);
+      vv.removeEventListener('scroll', apply);
+      document.documentElement.removeAttribute('data-keyboard');
+      document.documentElement.style.removeProperty('--vv-h');
+    };
+  }, []);
+
   /* ---------- auth ---------- */
 
   useEffect(() => {
@@ -232,6 +333,7 @@ export function App() {
 
   const openConversation = useCallback(
     (id: string) => {
+      setDrawerOpen(false); // Phase 10: picking a chat dismisses the drawer.
       esRef.current?.close();
       esRef.current = null;
       setLive(null);
@@ -463,7 +565,7 @@ export function App() {
   // never the signed-in UI). Structure mirrors index.html's static frame.
   if (auth.kind === 'unknown') {
     return (
-      <main className="app-shell" aria-busy="true" data-frame="react">
+      <main className="app-shell expanded" aria-busy="true" data-frame="react">
         <aside className="sidebar" id="app-sidebar" aria-label="Sidebar">
           <div className="sidebar-head">
             <span className="brand">ChatGLM</span>
@@ -496,29 +598,53 @@ export function App() {
 
   return (
     <ErrorBoundary region="ChatGLM">
-      <main className={`app-shell${sidebarCollapsed ? ' collapsed' : ''}`}>
+      <main
+        className={`app-shell ${isDrawerLayout ? 'expanded' : sidebarMode}${
+          drawerOpen && isDrawerLayout ? ' drawer-open' : ''
+        }`}
+      >
+        {isDrawerLayout && drawerOpen && (
+          <div
+            className="drawer-backdrop"
+            aria-hidden="true"
+            onClick={() => setDrawerOpen(false)}
+          />
+        )}
         <ErrorBoundary region="Sidebar">
-          <aside className="sidebar" id="app-sidebar" aria-label="Sidebar">
+          <aside className="sidebar" id="app-sidebar" aria-label="Sidebar" ref={sidebarElementRef}>
             <div className="sidebar-head">
               <span className="brand">ChatGLM</span>
               <div className="sidebar-head-icons">
-                <button
-                  className="icon-btn"
-                  aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-                  onClick={() => {
-                    setSidebarCollapsed((c) => {
-                      const next = !c;
-                      if (!next) requestAnimationFrame(() => focusFirstNav());
-                      return next;
-                    });
-                  }}
-                >
-                  {sidebarCollapsed ? (
+                {sidebarMode === 'rail' && (
+                  <button
+                    className="icon-btn"
+                    aria-label="Expand sidebar"
+                    onClick={() => {
+                      setSidebarMode('expanded');
+                      requestAnimationFrame(() => focusFirstNav());
+                    }}
+                  >
                     <PanelLeftOpen size={18} aria-hidden="true" />
-                  ) : (
-                    <PanelLeftClose size={18} aria-hidden="true" />
-                  )}
-                </button>
+                  </button>
+                )}
+                {sidebarMode === 'expanded' && (
+                  <>
+                    <button
+                      className="icon-btn"
+                      aria-label="Collapse sidebar"
+                      onClick={() => setSidebarMode('rail')}
+                    >
+                      <PanelLeftClose size={18} aria-hidden="true" />
+                    </button>
+                    <button
+                      className="icon-btn"
+                      aria-label="Hide sidebar"
+                      onClick={() => setSidebarMode('hidden')}
+                    >
+                      <PanelLeft size={18} aria-hidden="true" />
+                    </button>
+                  </>
+                )}
               </div>
             </div>
             <div className="sidebar-body">
@@ -594,9 +720,12 @@ export function App() {
             <div className="sidebar-foot">
               {auth.user.role === 'admin' && !showChangePassword && (
                 <button
-                  className="user-chip"
+                  className="user-chip admin-chip"
                   aria-label="Open admin"
-                  onClick={() => setAdminView((v) => v ?? 'users')}
+                  onClick={() => {
+                    setDrawerOpen(false); // Phase 10: drawer dismisses.
+                    setAdminView((v) => v ?? 'users');
+                  }}
                 >
                   <span className="avatar" aria-hidden="true">
                     <ShieldCheck size={16} />
@@ -610,8 +739,15 @@ export function App() {
                 <>
                   <button
                     className="user-chip"
-                    aria-label="Change password"
-                    onClick={() => setShowChangePassword(true)}
+                    aria-label={sidebarMode === 'rail' ? 'Show account' : 'Change password'}
+                    onClick={() => {
+                      if (sidebarMode === 'rail') {
+                        setSidebarMode('expanded');
+                        requestAnimationFrame(() => focusFirstNav());
+                      } else {
+                        setShowChangePassword(true);
+                      }
+                    }}
                   >
                     <span className="avatar">{auth.user.username.slice(0, 2)}</span>
                     <span className="user-name">{auth.user.username}</span>
@@ -626,8 +762,32 @@ export function App() {
         </ErrorBoundary>
 
         <ErrorBoundary region="Chat">
-          <section className="chat-pane">
+          <section className="chat-pane" ref={chatPaneRef}>
             <header className="chat-header">
+              {!isDrawerLayout && (
+                <button
+                  className="icon-btn reopen-btn"
+                  aria-label="Show sidebar"
+                  onClick={() => {
+                    setSidebarMode('rail');
+                    requestAnimationFrame(() => focusFirstNav());
+                  }}
+                >
+                  <PanelLeftOpen size={18} aria-hidden="true" />
+                </button>
+              )}
+              {isDrawerLayout && (
+                <button
+                  className="icon-btn menu-btn"
+                  aria-label="Open sidebar"
+                  aria-expanded={drawerOpen}
+                  aria-controls="app-sidebar"
+                  ref={menuBtnRef}
+                  onClick={() => setDrawerOpen(true)}
+                >
+                  <Menu size={18} aria-hidden="true" />
+                </button>
+              )}
               <h1 className="chat-title" data-focus-main="" tabIndex={-1}>
                 {adminView !== null
                   ? 'Admin'
@@ -679,8 +839,7 @@ export function App() {
                   <div className="transcript-inner">
                     {!activeId && (
                       <div className="empty-state">
-                        <h2>ChatGLM</h2>
-                        <p>Pick a chat or start a new one</p>
+                        <h2>Where should we begin?</h2>
                       </div>
                     )}
                     {activeId &&
@@ -794,15 +953,9 @@ export function App() {
 
                 <div className="composer">
                   <div className="composer-inner">
-                    <ModelSelector
-                      groups={groups}
-                      selection={selection}
-                      onSelect={selectModel}
-                      pending={modelsRes.pending}
-                    />
                     <textarea
                       className="composer-input"
-                      placeholder="Message"
+                      placeholder="Send a message..."
                       value={input}
                       rows={1}
                       disabled={!activeId || malformedActive || generatingHere}
@@ -814,6 +967,12 @@ export function App() {
                           send();
                         }
                       }}
+                    />
+                    <ModelSelector
+                      groups={groups}
+                      selection={selection}
+                      onSelect={selectModel}
+                      pending={modelsRes.pending}
                     />
                     {generatingHere ? (
                       <button className="stop-btn" aria-label="Stop" onClick={cancel}>

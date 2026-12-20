@@ -22,6 +22,29 @@ export function isTempName(name: string): boolean {
   return TMP_RE.test(name);
 }
 
+/** Transient Windows rename failures (an external handle — indexer,
+ *  antivirus — briefly holds the target): retried with a short backoff.
+ *  Anything still failing after that is a real error. */
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EEXIST', 'ENOTEMPTY']);
+const RENAME_ATTEMPTS = 6;
+const RENAME_BACKOFF_MS = 15;
+
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < RENAME_ATTEMPTS; attempt++) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code = (err as { code?: string }).code;
+      if (!code || !RENAME_RETRY_CODES.has(code)) throw err;
+      await new Promise((r) => setTimeout(r, RENAME_BACKOFF_MS));
+    }
+  }
+  throw lastErr;
+}
+
 export async function atomicWrite(absPath: string, data: string): Promise<void> {
   const dir = dirname(absPath);
   await mkdir(dir, { recursive: true });
@@ -33,7 +56,7 @@ export async function atomicWrite(absPath: string, data: string): Promise<void> 
   } finally {
     await fh.close();
   }
-  await rename(tmpPath, absPath);
+  await renameWithRetry(tmpPath, absPath);
   if (platform() !== 'win32') {
     try {
       const dh = await open(dir, 'r');

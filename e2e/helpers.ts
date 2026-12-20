@@ -73,7 +73,10 @@ export async function seedConversation(
     headers: { 'X-CSRF-Token': user.csrfToken },
     data: {},
   });
-  expect(res.ok()).toBeTruthy();
+  if (!res.ok()) {
+    const body = (await res.text()).slice(0, 300);
+    throw new Error(`seed POST /api/conversations failed: ${res.status()} ${body}`);
+  }
   const { id } = (await res.json()) as { id: string };
   const dataDir = process.env.E2E_DATA_DIR;
   expect(dataDir, 'E2E_DATA_DIR must be exported by the global setup').toBeTruthy();

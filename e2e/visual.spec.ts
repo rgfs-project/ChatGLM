@@ -28,7 +28,7 @@ async function freeze(page: Page): Promise<void> {
 test('visual: empty state with no conversations', async ({ page }) => {
   await register(page, 'visual-empty');
   await page.goto('/');
-  await expect(page.getByText(/pick a chat or start a new one/i)).toBeVisible();
+  await expect(page.getByText(/where should we begin/i)).toBeVisible();
   await freeze(page);
   await expect(page).toHaveScreenshot('empty-state.png');
 });
@@ -52,19 +52,35 @@ test('visual: conversation with rendered messages', async ({ page }) => {
   await expect(page).toHaveScreenshot('conversation.png');
 });
 
-test('visual: sidebar collapsed', async ({ page }) => {
-  const user = await register(page, 'visual-collapsed');
-  await seedConversation(page, user, 'Collapsed chat', [
+test('visual: sidebar rail (collapsed to icons)', async ({ page }) => {
+  const user = await register(page, 'visual-rail');
+  await seedConversation(page, user, 'Rail chat', [
     ['user', 'hello'],
     ['assistant', 'hi'],
   ]);
   await page.goto('/');
-  await page.getByRole('button', { name: /collapsed chat/i }).click();
+  await page.getByRole('button', { name: /rail chat/i }).click();
   await expect(page.locator('.transcript .msg')).toHaveCount(2);
   await page.getByRole('button', { name: 'Collapse sidebar' }).click();
-  await expect(page.locator('.app-shell')).toHaveClass(/collapsed/);
+  await expect(page.locator('.app-shell')).toHaveClass(/rail/);
+  // The 200ms slide (DESIGN.md §7) must settle before capture.
+  await page.waitForTimeout(320);
   await freeze(page);
-  await expect(page).toHaveScreenshot('sidebar-collapsed.png');
+  await expect(page).toHaveScreenshot('sidebar-rail.png');
+});
+
+test('visual: sidebar expanded (default)', async ({ page }) => {
+  const user = await register(page, 'visual-expanded');
+  await seedConversation(page, user, 'Expanded chat', [
+    ['user', 'hello'],
+    ['assistant', 'hi'],
+  ]);
+  await page.goto('/');
+  await page.getByRole('button', { name: /expanded chat/i }).click();
+  await expect(page.locator('.transcript .msg')).toHaveCount(2);
+  await expect(page.locator('.app-shell')).toHaveClass(/expanded/);
+  await freeze(page);
+  await expect(page).toHaveScreenshot('sidebar-expanded.png');
 });
 
 test('visual: streaming state with reasoning and cursor', async ({ page }) => {

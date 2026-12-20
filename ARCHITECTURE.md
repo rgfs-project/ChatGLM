@@ -6,8 +6,13 @@
 
 ## Status
 
-**Current phase**: Phase 9 — Admin Dashboard (complete)
-**Next phase**: Phase 10 — Mobile
+**Current phase**: Phase 10 — Mobile (complete)
+**Next phase**: Phase 11 — Uploads
+
+Phase 10 also carried the shell layout correction: the client now matches
+the reference layout — expanded labeled sidebar by default (collapse to a
+56px icon rail, hide entirely), neutral white canvas with hairline seams,
+and a floating white composer card with the solid blue send circle.
 
 ## System Overview
 
@@ -389,6 +394,11 @@ name the invariant id in their title.
 | INV-29 | Auth endpoints are rate-limited | 4 | `auth/rateLimit.ts` fixed windows wired in `auth/routes.ts` | `src/server/auth.test.ts` |
 | INV-30 | Focus is managed on route/overlay changes | 7 | `client/focus.ts` (FocusManager: focusMain/focusTranscript/focusFirstNav/trapFocus) wired in `client/App.tsx` and `client/Modal.tsx` | `src/client/focus.test.tsx`, `e2e/ui.spec.ts` |
 | INV-32 | No one-or-two-frame flash states on load | 14 | Pending | Pending |
+| INV-33 | The mobile sidebar is a modal drawer | 10 | `client/App.tsx` (matchMedia mirror of the 820px breakpoint; trapFocus on open, chat pane `inert`, Escape + backdrop dismissal, focus restored to the menu trigger) + responsive block in `client/styles.css` | `src/client/mobile.test.tsx`, `e2e/mobile.spec.ts` |
+| INV-34 | Viewport changes never flip scroll intent | 10 | `client/scrollIntent.ts` viewportResize (pinned re-anchors to the new bottom; geometry alone never unpins) + the contentGrew guard (a scrollTop lower than the last observed one honors the user's position — auto-follow never yanks the view) | `src/client/scrollIntent.test.ts`, `e2e/mobile.spec.ts`, `e2e/ui.spec.ts` |
+| INV-35 | The page never scrolls; wide content scrolls inside itself | 10 | `client/styles.css` (html/body `overflow-x: clip`, `.transcript`/`.conversation-list`/code blocks `overscroll-behavior: contain` + momentum scrolling) | `e2e/mobile.spec.ts` (no-page-scroll checks at 390/820/844/1440-class widths) |
+| INV-36 | Touch targets are at least 44×44 CSS px below the breakpoint | 10 | Responsive block in `client/styles.css` (controls-only rule; checkbox/radio labels carry the hit area) | `e2e/mobile.spec.ts` (automated control-size check) |
+| INV-37 | One writer at a time per user index | 10 | `server/storage/conversations.ts` (rebuildIndexIfStale/rebuildIndexForUser under the index lock; mid-rebuild ENOENT skips) + `server/storage/fsutil.ts` (Windows rename retry) — found from intermittent 500s in e2e | `src/server/storage/store.test.ts`, full e2e suite |
 
 ## Phase Reports
 

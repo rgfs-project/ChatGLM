@@ -50,47 +50,83 @@ button:disabled {
   border: 0;
 }
 
-/* ---------- App shell ---------- */
+/* ---------- App shell ----------
+   Locked layout (docs/DESIGN.md §5, locked decision 11-1): the sidebar is
+   an icon rail by default — ultra-narrow, icons only, no background
+   difference, no divider line. It expands on demand and collapses to
+   nothing when not needed. The shell always carries exactly one mode:
+   rail | expanded | sidebar-hidden (App.tsx); below the 820px breakpoint
+   App.tsx pins the mode to "expanded" and the responsive block turns the
+   sidebar into the mobile drawer. */
 
 .app-shell {
   display: grid;
-  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-rail) minmax(0, 1fr);
   height: 100dvh;
   min-height: 0;
+  /* §7 Motion: the sidebar toggle slides, 200ms (instant under reduced
+     motion — see the prefers-reduced-motion block). */
+  transition: grid-template-columns 200ms ease;
 }
 
-.app-shell.collapsed {
-  grid-template-columns: var(--sidebar-w-collapsed) minmax(0, 1fr);
+.app-shell.expanded {
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
 }
 
-/* ---------- Sidebar ---------- */
+.app-shell.sidebar-hidden {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.app-shell.sidebar-hidden .sidebar {
+  display: none;
+}
+
+/* The "Show sidebar" control in the chat header appears only while the
+   sidebar is hidden — progressive disclosure, never a dead control. */
+.reopen-btn {
+  display: none;
+}
+
+.app-shell.sidebar-hidden .reopen-btn {
+  display: grid;
+}
+
+/* ---------- Sidebar (icon rail by default) ---------- */
 
 .sidebar {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--surface-1);
+  /* Reference layout: the sidebar is the canvas (no background difference)
+     separated by a 1px hairline seam. */
+  background: transparent;
   border-right: 1px solid var(--border);
 }
 
 .sidebar-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center; /* rail: the single expand control centers */
   height: var(--header-h);
-  padding: 0 var(--sp-3);
+  padding: 0 var(--sp-1);
   flex: none;
 }
 
+.app-shell.expanded .sidebar-head {
+  justify-content: space-between;
+  padding: 0 var(--sp-3);
+}
+
 .brand {
+  display: none; /* rail: icons only — labels appear on demand */
   font-size: var(--text-md);
   font-weight: 650;
   letter-spacing: -0.01em;
 }
 
-.app-shell.collapsed .brand {
-  display: none;
+.app-shell.expanded .brand {
+  display: block;
 }
 
 .sidebar-head-icons {
@@ -112,30 +148,33 @@ button:disabled {
 }
 
 .new-chat-btn {
+  /* rail: a centered icon button (§2: no border — hover lifts). */
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: var(--sp-2);
-  width: 100%;
-  height: var(--ctl-md);
-  padding: 0 var(--sp-2);
-  border: 1px solid var(--border);
+  width: var(--ctl-lg);
+  height: var(--ctl-lg);
+  margin: 0 auto;
+  padding: 0;
+  border: none;
   border-radius: var(--radius-sm);
-  background: var(--surface-1);
-  color: var(--text-1);
+  background: transparent;
+  color: var(--text-2);
   font-size: var(--text-sm);
 }
 
 .new-chat-btn:hover {
   background: var(--surface-2);
+  color: var(--text-1);
 }
 
-.app-shell.collapsed .new-chat-btn {
-  justify-content: center;
-  padding: 0;
-}
-
-.app-shell.collapsed .new-chat-btn span {
-  display: none;
+.app-shell.expanded .new-chat-btn {
+  width: 100%;
+  height: var(--ctl-md);
+  justify-content: flex-start;
+  padding: 0 var(--sp-2);
+  color: var(--text-1);
 }
 
 .conversation-scroll {
@@ -160,22 +199,23 @@ button:disabled {
 .conversation-list li {
   display: flex;
   align-items: center;
+  justify-content: center; /* rail: the row icon centers */
   min-width: 0;
 }
 
-.app-shell.collapsed .conversation-list li {
-  justify-content: center;
+.app-shell.expanded .conversation-list li {
+  justify-content: flex-start;
 }
 
 .convo-open {
+  /* rail: a square icon button; icons brighten on hover/active. */
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-  flex: 1;
-  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--ctl-lg);
   height: var(--ctl-lg);
-  padding: 0 var(--sp-2);
+  padding: 0;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -190,7 +230,28 @@ button:disabled {
   background: var(--surface-2);
 }
 
+.conversation-list li.active .convo-icon {
+  color: var(--accent-deep);
+}
+
+.app-shell.expanded .convo-open {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  height: var(--ctl-lg);
+  padding: 0 var(--sp-2);
+}
+
+.conversation-list li.active .convo-title {
+  color: var(--accent-deep);
+}
+
 .convo-title {
+  display: none; /* rail: icons only */
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -199,35 +260,27 @@ button:disabled {
   color: var(--text-1);
 }
 
-.conversation-list li.active .convo-title {
-  color: var(--accent-deep);
-}
-
-.convo-icon {
-  display: none;
-  color: var(--text-2);
-}
-
-.app-shell.collapsed .convo-open {
-  width: var(--ctl-md);
-  flex: none;
-  align-items: center;
-  justify-content: center;
-}
-
-.app-shell.collapsed .convo-icon {
+.app-shell.expanded .convo-title {
   display: block;
 }
 
-.app-shell.collapsed .convo-title,
-.app-shell.collapsed .convo-meta,
-.app-shell.collapsed .convo-actions {
+.convo-icon {
+  display: block; /* rail: the row is its icon */
+  color: var(--text-2);
+}
+
+.app-shell.expanded .convo-icon {
   display: none;
 }
 
 .convo-meta {
+  display: none; /* rail: icons only */
   font-size: var(--text-xs);
   color: var(--text-3);
+}
+
+.app-shell.expanded .convo-meta {
+  display: block;
 }
 
 .convo-actions {
@@ -242,25 +295,40 @@ button:disabled {
   gap: 2px;
 }
 
-.app-shell.collapsed .convo-actions {
+.app-shell.rail .convo-actions {
   display: none !important;
 }
 
 .sidebar-empty {
+  display: none; /* rail: no labels; the empty state lives in expanded */
   padding: var(--sp-3);
   font-size: var(--text-sm);
   color: var(--text-3);
+}
+
+.app-shell.expanded .sidebar-empty {
+  display: block;
 }
 
 .sidebar-foot {
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center; /* rail: the avatar centers (§5: bottom avatar) */
   gap: var(--sp-2);
   padding: var(--sp-2);
-  border-top: 1px solid var(--border);
-  min-height: 44px;
+  min-height: 44px; /* §2: no divider line above the foot */
+}
+
+.app-shell.expanded .sidebar-foot {
+  justify-content: space-between;
+}
+
+/* The rail foot is the avatar alone: log out and admin are expanded-view
+   actions. */
+.app-shell.rail .sidebar-foot .icon-btn,
+.app-shell.rail .sidebar-foot .admin-chip {
+  display: none;
 }
 
 .user-chip {
@@ -292,15 +360,19 @@ button:disabled {
 }
 
 .user-name {
+  display: none; /* rail: the chip is its avatar */
   font-size: var(--text-sm);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.app-shell.collapsed .user-chip .user-name,
-.app-shell.collapsed .user-chip svg {
-  display: none;
+.app-shell.expanded .user-name {
+  display: block;
+}
+
+.app-shell.rail .user-chip svg {
+  display: none; /* rail: initials only — the admin badge is a label */
 }
 
 /* ---------- Chat pane ---------- */
@@ -639,13 +711,15 @@ code.inline-code {
   background: var(--surface-2);
 }
 
-/* ---------- Composer ---------- */
+/* ---------- Composer ----------
+   §5: floating — centered, max-width constrained, a rounded rectangle with
+   the same subtle surface lift as user messages; no border (§2: the
+   background difference is sufficient), no docked bar chrome. */
 
 .composer {
   flex: none;
-  background: var(--surface-1);
-  border-top: 1px solid var(--border);
-  padding: var(--sp-2) var(--sp-4) var(--sp-3);
+  background: transparent;
+  padding: 0 var(--sp-4) max(var(--sp-3), env(safe-area-inset-bottom));
 }
 
 .composer-inner {
@@ -654,6 +728,10 @@ code.inline-code {
   display: flex;
   align-items: flex-end;
   gap: var(--sp-2);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--sp-2);
 }
 
 .composer-input {
@@ -663,9 +741,9 @@ code.inline-code {
   height: 44px;
   max-height: 200px;
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface-1);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--text-1);
   font: inherit;
   line-height: 1.45;
@@ -677,7 +755,6 @@ code.inline-code {
 }
 
 .composer-input:disabled {
-  background: var(--surface-2);
   color: var(--text-3);
 }
 
@@ -692,14 +769,16 @@ code.inline-code {
   border-radius: var(--radius-full);
 }
 
+/* §5/§11-4: icons are quiet until needed — the send button is a ghost
+   until it can act, then it brightens (the one accent moment). */
 .send-btn {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: transparent;
+  color: var(--text-3);
 }
 
-.send-btn:disabled {
-  background: var(--surface-2);
-  color: var(--text-3);
+.send-btn:not(:disabled) {
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .send-btn:not(:disabled):hover {
@@ -707,9 +786,8 @@ code.inline-code {
 }
 
 .stop-btn {
-  background: var(--surface-2);
+  background: var(--surface-1);
   color: var(--text-1);
-  border: 1px solid var(--border-strong);
 }
 
 .composer-note {
@@ -756,20 +834,22 @@ code.inline-code {
 }
 
 .model-select-btn {
+  /* §5: quiet until needed — a ghost chip inside the floating composer. */
   display: flex;
   align-items: center;
   gap: var(--sp-1);
   height: var(--ctl-md);
   padding: 0 var(--sp-2);
-  border: 1px solid var(--border);
+  border: none;
   border-radius: var(--radius-sm);
-  background: var(--surface-1);
-  color: var(--text-1);
+  background: transparent;
+  color: var(--text-2);
   font-size: var(--text-sm);
 }
 
 .model-select-btn:hover {
   background: var(--surface-2);
+  color: var(--text-1);
 }
 
 .model-select-menu {
@@ -1340,11 +1420,219 @@ code.inline-code {
 
 /* Reduced motion: the shimmer falls back to static grey text. */
 @media (prefers-reduced-motion: reduce) {
+  .app-shell {
+    transition: none !important;
+  }
+
   .reasoning.shimmer > summary {
     animation: none !important;
     background: none !important;
     -webkit-background-clip: initial !important;
     background-clip: initial !important;
     color: var(--text-3) !important;
+  }
+}
+
+/* ---------- Responsive (Phase 10) ----------
+   One breakpoint: 820px. At 820px and above the shell is the desktop grid;
+   below it the sidebar becomes a modal drawer (App.tsx traps focus, makes
+   the chat pane inert, and restores focus to the menu trigger).
+
+   Keyboard strategy (docs: use CSS where it can express the behavior):
+   the viewport meta sets interactive-widget=resizes-content, so on
+   Chromium/Android the layout viewport — and with it 100dvh — shrinks with
+   the on-screen keyboard: the composer stays in view, the transcript
+   scrolls inside itself, and the page is never the scroll container. iOS
+   Safari neither supports interactive-widget nor shrinks 100dvh with the
+   keyboard, so App.tsx pins the app height to the visual viewport while a
+   keyboard is open (html[data-keyboard]).
+
+   Wide content never scrolls the page: html/body clip horizontal overflow
+   and pre/tables scroll inside themselves (above). */
+
+html,
+body {
+  overflow-x: clip;
+}
+
+/* Set by App.tsx only while an on-screen keyboard hides part of the visual
+   viewport (iOS Safari); --app-h is the live visual-viewport height. */
+html[data-keyboard] {
+  --app-h: var(--vv-h, 100dvh);
+}
+
+.app-shell,
+.auth-page {
+  height: var(--app-h, 100dvh);
+}
+
+.auth-page {
+  min-height: 0;
+}
+
+/* Safe areas: notch/home-bar insets on notched devices. Desktop resolves
+   the env() to 0. */
+.chat-header {
+  padding-top: max(0px, env(safe-area-inset-top));
+}
+
+.composer {
+  padding-bottom: max(var(--sp-3), env(safe-area-inset-bottom));
+}
+
+.sidebar {
+  padding-top: max(0px, env(safe-area-inset-top));
+}
+
+/* Momentum scrolling for nested touch scrollers; each contains its
+   overscroll so a fling never escapes into the page (there is no page
+   scroll to escape into, but contain also blocks chained bounce). */
+.transcript,
+.conversation-list,
+.code-block pre,
+.model-select-menu {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+.code-block pre {
+  overscroll-behavior-x: contain;
+}
+
+/* The menu trigger lives at the start of the chat header. Desktop never
+   sees it: the sidebar is permanently on screen. */
+.menu-btn {
+  display: none;
+}
+
+@media (max-width: 819px) {
+  /* Single column: the sidebar leaves the grid and becomes the drawer.
+     Every desktop mode collapses to the same drawer geometry. */
+  .app-shell,
+  .app-shell.rail,
+  .app-shell.expanded,
+  .app-shell.sidebar-hidden {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* A desktop "hidden" sidebar is the drawer here — it must render. */
+  .app-shell.sidebar-hidden .sidebar {
+    display: flex;
+  }
+
+  /* Drawer: fixed rail off the left edge. visibility (not just transform)
+     keeps its buttons out of the tab order and the a11y tree while closed.
+     No open/close animation (docs/RESPECTIVE.md): it is there or not. */
+  .sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(320px, 85vw);
+    z-index: var(--z-overlay);
+    transform: translateX(-100%);
+    visibility: hidden;
+  }
+
+  .app-shell.drawer-open .sidebar {
+    transform: none;
+    visibility: visible;
+  }
+
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-overlay);
+    background: color-mix(in srgb, var(--text-1) 30%, transparent);
+  }
+
+  /* The collapse toggle has no meaning while the sidebar is a drawer. */
+  .sidebar-head-icons {
+    display: none;
+  }
+
+  /* Row actions are hover-revealed on desktop; hover does not exist on
+     touch, so the drawer always shows them. */
+  .conversation-list li .convo-actions,
+  .app-shell.rail .convo-actions {
+    display: flex;
+    gap: 2px;
+  }
+
+  .menu-btn {
+    display: grid;
+  }
+
+  /* Model selector menu: a full-width bottom sheet (Phase 10 spec).
+     Trigger-relative anchoring cannot stay inside the viewport at every
+     width (the trigger sits at the card's right end); fixed to the screen
+     bottom it is deterministic and can never be clipped. */
+  .model-select-menu {
+    position: fixed;
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    min-width: 0;
+    max-width: none;
+    max-height: 50dvh;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    border-top: 1px solid var(--border);
+  }
+
+  /* Touch targets (docs/DESIGN.md §9): every interactive control is at
+     least 44×44 CSS px. Controls only — inline links keep their line
+     height; a 44px line would destroy message text. Checkboxes/radio
+     inputs are excluded: their labels carry the hit area instead. */
+  button,
+  summary,
+  [role='option'],
+  select,
+  textarea,
+  input:not([type='checkbox']):not([type='radio']) {
+    min-height: 44px;
+  }
+
+  button,
+  summary {
+    min-width: 44px;
+  }
+
+  .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .send-btn,
+  .stop-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  /* Labeled controls keep their visual label height but never below the
+     touch minimum. */
+  .new-chat-btn,
+  .model-select-btn,
+  .btn,
+  .model-option {
+    height: 44px;
+  }
+
+  /* Hit area for wrapped checkbox/radio inputs: the whole label row. */
+  .admin-check {
+    min-height: 44px;
+    align-items: center;
+  }
+
+  /* The composer and transcript keep their relationship: the transcript
+     is the scroller; the composer is never pushed off. */
+  .transcript-inner,
+  .composer-inner {
+    padding-left: var(--sp-3);
+    padding-right: var(--sp-3);
+  }
+
+  .transcript {
+    padding-top: var(--sp-4);
   }
 }

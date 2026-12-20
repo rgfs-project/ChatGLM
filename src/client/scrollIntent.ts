@@ -25,6 +25,11 @@ export class ScrollIntentController {
   pinned = true;
   jumpVisible = false;
   private programmatic = false;
+  /** scrollTop as of our last observation (user or own scroll). Content
+   *  growth never changes scrollTop — a current scrollTop LOWER than this
+   *  means the user moved the view, even if their scroll event was
+   *  swallowed by browser coalescing. */
+  private lastKnownTop = 0;
 
   constructor(
     private readonly prefersReducedMotion: () => boolean,
@@ -42,6 +47,7 @@ export class ScrollIntentController {
 
   /** A scroll event arrived. Programmatic origins are ignored exactly once. */
   userScroll(box: ScrollBox): void {
+    this.lastKnownTop = box.scrollTop;
     if (this.programmatic) {
       this.programmatic = false;
       return;
@@ -55,6 +61,16 @@ export class ScrollIntentController {
   /** Content grew (delta, new message). Only pinned users follow it. */
   contentGrew(box: ScrollBox | null): void {
     if (this.pinned) {
+      // Guard: content growth never changes scrollTop, so a current
+      // scrollTop lower than the last observed one means the USER moved the
+      // view up — their scroll event may have been swallowed by browser
+      // coalescing. Never yank them back; honor the position and show the
+      // jump chip instead.
+      if (box && box.scrollTop < this.lastKnownTop) {
+        this.pinned = false;
+        this.setJump(true);
+        return;
+      }
       if (box && !this.prefersReducedMotion()) {
         this.programmatic = true;
         this.scrollTo(box, box.scrollHeight);
@@ -80,6 +96,25 @@ export class ScrollIntentController {
     if (box) {
       this.programmatic = true;
       this.scrollTo(box, box.scrollHeight);
+    }
+  }
+
+  /**
+   * The viewport changed size (on-screen keyboard, orientation, window
+   * resize) — Phase 10. This is never user scroll intent: a pinned view
+   * stays pinned and re-anchors to the new bottom so the latest message
+   * stays visible next to the composer; an unpinned view keeps its
+   * position exactly and never flips to "scrolled away" from geometry
+   * changes alone.
+   */
+  viewportResize(box: ScrollBox | null): void {
+    if (!box) return;
+    if (this.pinned) {
+      if (typeof box.scrollTo === 'function') {
+        this.programmatic = true;
+        this.scrollTo(box, box.scrollHeight);
+      }
+      this.setJump(false);
     }
   }
 

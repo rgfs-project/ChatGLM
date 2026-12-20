@@ -41,6 +41,29 @@ const FOCUSABLE =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
+ * Visible focusables only: CSS-hidden controls (e.g. the sidebar head's
+ * mode buttons, hidden below the breakpoint) are not tab stops, so the
+ * trap must skip them — both for the initial focus and for wrap targets.
+ */
+function isFocusableVisible(el: HTMLElement): boolean {
+  // checkVisibility accounts for hidden ANCESTORS (a button inside a
+  // display:none container still reports its own display as grid — that
+  // shadowed the drawer's hidden head controls and broke the trap).
+  if (typeof el.checkVisibility === 'function') {
+    return el.checkVisibility({ checkVisibilityCSS: true });
+  }
+  // jsdom and older engines: no layout information exists; the element's
+  // own computed styles are the best available signal (nothing renders
+  // hidden there — no stylesheets are loaded in tests).
+  const cs = getComputedStyle(el);
+  return cs.display !== 'none' && cs.visibility !== 'hidden';
+}
+
+function visibleFocusables(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(isFocusableVisible);
+}
+
+/**
  * Traps Tab focus inside `container` while active. Returns a release
  * function that also restores focus to `returnTo` (the trigger).
  */
@@ -49,7 +72,7 @@ export function trapFocus(container: HTMLElement, returnTo: HTMLElement | null):
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== 'Tab') return;
-    const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE));
+    const focusables = visibleFocusables(container);
     if (focusables.length === 0) {
       e.preventDefault();
       return;
@@ -72,7 +95,7 @@ export function trapFocus(container: HTMLElement, returnTo: HTMLElement | null):
   };
 
   container.addEventListener('keydown', onKeyDown);
-  const initial = container.querySelector<HTMLElement>(FOCUSABLE);
+  const initial = visibleFocusables(container)[0];
   if (initial) initial.focus();
   else container.focus();
 

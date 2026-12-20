@@ -334,22 +334,34 @@ export class ConversationStore {
     await atomicWrite(path, JSON.stringify({ entries }, null, 2));
   }
 
-  /** Rebuilds from canonical Markdown when missing, unparseable, or dirty. */
+  /** Rebuilds from canonical Markdown when missing, unparseable, or dirty.
+   *  Runs under the index lock: a rebuild racing a concurrent refresh
+   *  produced two atomic writes to the same index file, and on Windows the
+   *  losing rename surfaces as a transient EPERM → 500 (found in Phase 10
+   *  e2e; the lock serializes every writer to one user's index). */
   async rebuildIndexIfStale(userId: string): Promise<void> {
-    const path = this.paths.userIndexPath(userId);
-    let stale = this.dirtyIndex.has(userId);
-    if (!stale) {
-      try {
-        const raw = await readFile(path, 'utf8');
-        const parsed = JSON.parse(raw) as { entries?: unknown };
-        if (!parsed || !Array.isArray(parsed.entries)) stale = true;
-      } catch {
-        stale = true;
+    await withLock(indexQueueKey(userId), async () => {
+      const path = this.paths.userIndexPath(userId);
+      let stale = this.dirtyIndex.has(userId);
+      if (!stale) {
+        try {
+          const raw = await readFile(path, 'utf8');
+          const parsed = JSON.parse(raw) as { entries?: unknown };
+          if (!parsed || !Array.isArray(parsed.entries)) stale = true;
+        } catch {
+          stale = true;
+        }
       }
-    }
-    if (!stale) return;
-    await this.rebuildIndex(userId);
-    this.dirtyIndex.delete(userId);
+      if (!stale) return;
+      await this.rebuildIndex(userId);
+      this.dirtyIndex.delete(userId);
+    });
+  }
+
+  /** Locked per-user rebuild (admin maintenance): same serialization as
+   *  every other index writer. */
+  async rebuildIndexForUser(userId: string): Promise<number> {
+    return withLock(indexQueueKey(userId), () => this.rebuildIndex(userId));
   }
 
   /** Rebuilds the index for one user from the canonical Markdown files. */
@@ -371,7 +383,13 @@ export class ConversationStore {
       } catch {
         continue; // non-UUID file names are ignored, never deleted
       }
-      const raw = await readFile(join(chatsDir, name), 'utf8');
+      let raw: string;
+      try {
+        raw = await readFile(join(chatsDir, name), 'utf8');
+      } catch (err) {
+        if ((err as { code?: string }).code === 'ENOENT') continue; // deleted mid-rebuild
+        throw err;
+      }
       const result = parseConversation(raw);
       if (result.ok) {
         entries.push({

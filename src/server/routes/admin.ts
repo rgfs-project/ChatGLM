@@ -440,7 +440,7 @@ export function adminRouter(deps: AdminRouteDeps): Router {
         : await deps.users.listUsers();
       let conversations = 0;
       for (const u of targets) {
-        conversations += await deps.store.rebuildIndex(u.id);
+        conversations += await deps.store.rebuildIndexForUser(u.id);
       }
       await audit(req, 'maintenance.rebuildIndex', 'maintenance', body.userId, 'success', {
         users: targets.length,

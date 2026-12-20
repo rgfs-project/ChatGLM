@@ -117,9 +117,9 @@ test('the sidebar collapses and expands; focus lands on the first nav item', asy
   await page.getByRole('button', { name: /focus chat/i }).click();
   await expect(page.locator('.chat-title')).toHaveText('Focus chat');
 
-  // Collapse: the shell class flips and the row titles hide.
+  // Collapse to the rail: the shell class flips and the row titles hide.
   await page.getByRole('button', { name: 'Collapse sidebar' }).click();
-  await expect(page.locator('.app-shell')).toHaveClass(/collapsed/);
+  await expect(page.locator('.app-shell')).toHaveClass(/rail/);
   await expect(page.locator('.convo-title', { hasText: 'Focus chat' })).toBeHidden();
   await expect(page.locator('.brand')).toBeHidden();
   // The conversation stays open in the transcript.
