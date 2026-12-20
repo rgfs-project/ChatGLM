@@ -670,16 +670,17 @@ export function App() {
     .map((a) => a.meta!);
   const stagedHasImages = readyAttachments.some((m) => m.kind === 'image');
 
-  const send = () => {
-    const text = input.trim();
-    if (!text || !selection || !activeId || live || stagedUploading) return;
-    const attachmentIds = readyAttachments.map((m) => m.id);
-    setInput('');
-    setStaged([]);
+  /** Starts a generation in `conversationId`: optimistic paint + POST + observe. */
+  const startGeneration = (
+    conversationId: string,
+    sel: ModelSelection,
+    text: string,
+    attachmentIds: string[],
+  ) => {
     // Optimistic user message: painted now, reconciled by the server's
     // userMessageId from the 202, rolled back with the draft on failure.
     setOptimistic({
-      conversationId: activeId,
+      conversationId,
       tempId: `tmp-${(optimisticCounter += 1)}`,
       content: text,
       ...(attachmentIds.length > 0
@@ -704,9 +705,9 @@ export function App() {
       }>('/api/generations', {
         method: 'POST',
         body: JSON.stringify({
-          conversationId: activeId,
-          providerId: selection.providerId,
-          model: selection.model,
+          conversationId,
+          providerId: sel.providerId,
+          model: sel.model,
           content: text,
           ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         }),
@@ -725,6 +726,38 @@ export function App() {
           // every attachment is still pending and reusable.
           current.map((a) => ({ ...a })),
         );
+        if (!(e instanceof ApiError) || !e.isUnauthenticated) {
+          toast(e.message, 'error');
+        }
+      });
+  };
+
+  const send = () => {
+    const text = input.trim();
+    if (!text || !selection || !activeId || live || stagedUploading) return;
+    const attachmentIds = readyAttachments.map((m) => m.id);
+    setInput('');
+    setStaged([]);
+    startGeneration(activeId, selection, text, attachmentIds);
+  };
+
+  // The empty-state composer: creates the conversation, then sends the first
+  // message into it (reference: the greeting screen's composer).
+  const sendFromEmpty = () => {
+    const text = input.trim();
+    if (!text || !selection || live || stagedUploading) return;
+    const attachmentIds = readyAttachments.map((m) => m.id);
+    setInput('');
+    setStaged([]);
+    wrap(api<{ id: string }>('/api/conversations', { method: 'POST', body: '{}' }))
+      .then((c) => {
+        void conversationsRes.reload();
+        setActiveId(c.id);
+        startGeneration(c.id, selection, text, attachmentIds);
+      })
+      .catch((e: Error) => {
+        setInput(text); // the draft comes back exactly as typed
+        setStaged((current) => current.map((a) => ({ ...a })));
         if (!(e instanceof ApiError) || !e.isUnauthenticated) {
           toast(e.message, 'error');
         }
@@ -832,6 +865,7 @@ export function App() {
                 </button>
               </div>
               <nav className="conversation-scroll" aria-label="Conversations">
+                <p className="sidebar-group">Recents</p>
                 <ul className="conversation-list">
                   {conversations.map((c) => (
                     <li key={c.id} className={c.id === activeId ? 'active' : ''}>
@@ -974,32 +1008,7 @@ export function App() {
                       : activeConversation.title
                     : ''}
               </h1>
-              <div className="chat-header-actions">
-                {adminView === null &&
-                  activeId &&
-                  activeConversation &&
-                  !activeConversation.malformed && (
-                    <>
-                      <button
-                        className="icon-btn"
-                        aria-label="Rename"
-                        onClick={() => {
-                          setRenaming(activeConversation);
-                          setRenameValue(activeConversation.title);
-                        }}
-                      >
-                        <Pencil size={16} aria-hidden="true" />
-                      </button>
-                      <button
-                        className="icon-btn danger"
-                        aria-label="Delete"
-                        onClick={() => setDeleting(activeConversation)}
-                      >
-                        <Trash2 size={16} aria-hidden="true" />
-                      </button>
-                    </>
-                  )}
-              </div>
+              <div className="chat-header-actions"></div>
             </header>
 
             {adminView !== null ? (
@@ -1007,7 +1016,7 @@ export function App() {
             ) : (
               <>
                 <div
-                  className="transcript"
+                  className={`transcript${activeId ? '' : ' is-empty'}`}
                   ref={transcriptRef}
                   onScroll={onTranscriptScroll}
                   tabIndex={-1}
@@ -1016,7 +1025,7 @@ export function App() {
                   <div className="transcript-inner">
                     {!activeId && (
                       <div className="empty-state">
-                        <h2>Where should we begin?</h2>
+                        <h2>What's on your mind today?</h2>
                       </div>
                     )}
                     {activeId &&
@@ -1116,7 +1125,6 @@ export function App() {
                             {live.reasoning.length > 0 && (
                               <details
                                 className={`reasoning${isTerminal(live.state) ? '' : ' shimmer'}`}
-                                open
                               >
                                 <summary>Thinking</summary>
                                 <p className="reasoning-body">{live.reasoning}</p>
@@ -1125,7 +1133,10 @@ export function App() {
                             <div className="msg-assistant-body">
                               {live.content}
                               {!isTerminal(live.state) && (
-                                <span className="cursor" aria-hidden="true" />
+                                <span
+                                  className={`cursor${live.content.length === 0 ? ' pulse' : ''}`}
+                                  aria-hidden="true"
+                                />
                               )}
                             </div>
                           </div>
@@ -1218,17 +1229,17 @@ export function App() {
                       className="attach-btn"
                       aria-label="Attach files"
                       title="Attach files"
-                      disabled={!activeId || malformedActive || generatingHere}
+                      disabled={activeId !== null && (malformedActive || generatingHere)}
                       onClick={() => fileInputRef.current?.click()}
                     >
                       <Paperclip size={16} aria-hidden="true" />
                     </button>
                     <textarea
                       className="composer-input"
-                      placeholder="Send a message..."
+                      placeholder="Ask ChatGLM"
                       value={input}
                       rows={1}
-                      disabled={!activeId || malformedActive || generatingHere}
+                      disabled={activeId !== null && (malformedActive || generatingHere)}
                       aria-label="Message"
                       onChange={(e) => setInput(e.target.value)}
                       onPaste={(e) => {
@@ -1240,17 +1251,20 @@ export function App() {
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.shiftKey) {
                           e.preventDefault();
-                          send();
+                          if (activeId) send();
+                          else sendFromEmpty();
                         }
                       }}
                     />
-                    <ModelSelector
-                      groups={groups}
-                      selection={selection}
-                      onSelect={selectModel}
-                      pending={modelsRes.pending}
-                      hasImages={stagedHasImages}
-                    />
+                    {activeId !== null && (
+                      <ModelSelector
+                        groups={groups}
+                        selection={selection}
+                        onSelect={selectModel}
+                        pending={modelsRes.pending}
+                        hasImages={stagedHasImages}
+                      />
+                    )}
                     {generatingHere ? (
                       <button className="stop-btn" aria-label="Stop" onClick={cancel}>
                         <Square size={14} aria-hidden="true" />
@@ -1262,19 +1276,23 @@ export function App() {
                         disabled={
                           !input.trim() ||
                           !selection ||
-                          !activeId ||
-                          malformedActive ||
+                          (activeId !== null && (malformedActive || generatingHere)) ||
                           stagedUploading
                         }
-                        onClick={send}
+                        onClick={() => {
+                          if (activeId) send();
+                          else sendFromEmpty();
+                        }}
                       >
                         <ArrowUp size={16} aria-hidden="true" />
                       </button>
                     )}
                   </div>
-                  {generatingHere && (
-                    <p className="composer-note">Generating — the composer is locked</p>
-                  )}
+                  <p className="composer-note">
+                    {generatingHere
+                      ? 'Generating — the composer is locked'
+                      : 'ChatGLM can make mistakes. Check important info.'}
+                  </p>
                 </div>
               </>
             )}

@@ -112,7 +112,7 @@ describe('App auth gate', () => {
     await waitFor(() => {
       expect(screen.getByText('alice')).toBeTruthy();
       expect(screen.getByText(/no chats yet/i)).toBeTruthy();
-      expect(screen.getByText(/where should we begin/i)).toBeTruthy();
+      expect(screen.getByText(/what's on your mind today/i)).toBeTruthy();
     });
   });
 

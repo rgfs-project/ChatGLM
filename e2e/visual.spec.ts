@@ -28,7 +28,7 @@ async function freeze(page: Page): Promise<void> {
 test('visual: empty state with no conversations', async ({ page }) => {
   await register(page, 'visual-empty');
   await page.goto('/');
-  await expect(page.getByText(/where should we begin/i)).toBeVisible();
+  await expect(page.getByText(/what's on your mind today/i)).toBeVisible();
   await freeze(page);
   await expect(page).toHaveScreenshot('empty-state.png');
 });

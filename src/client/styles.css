@@ -184,6 +184,14 @@ button:disabled {
   flex-direction: column;
 }
 
+.sidebar-group {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3) var(--sp-1);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-3);
+}
+
 .conversation-list {
   flex: 1;
   min-height: 0;
@@ -223,7 +231,8 @@ button:disabled {
 }
 
 .conversation-list li.active .convo-open {
-  background: var(--accent-tint);
+  background: var(--surface-2);
+  color: var(--text-1);
 }
 
 .conversation-list li:not(.active) .convo-open:hover {
@@ -289,8 +298,7 @@ button:disabled {
 }
 
 .conversation-list li:hover .convo-actions,
-.conversation-list li:focus-within .convo-actions,
-.conversation-list li.active .convo-actions {
+.conversation-list li:focus-within .convo-actions {
   display: flex;
   gap: 2px;
 }
@@ -393,8 +401,8 @@ button:disabled {
   gap: var(--sp-3);
   height: var(--header-h);
   padding: 0 var(--sp-4);
-  background: var(--surface-1);
-  border-bottom: 1px solid var(--border);
+  background: transparent;
+  border-bottom: none;
 }
 
 .chat-title {
@@ -430,16 +438,32 @@ button:disabled {
 }
 
 .empty-state {
-  margin: var(--sp-12) auto;
+  margin: 0 auto;
   text-align: center;
-  color: var(--text-3);
+  color: var(--text-1);
 }
 
 .empty-state h2 {
-  font-size: var(--text-xl);
-  font-weight: 600;
-  color: var(--text-2);
-  margin: 0 0 var(--sp-2);
+  font-size: var(--text-2xl);
+  font-weight: 500;
+  color: var(--text-1);
+  margin: 0;
+}
+
+/* Nothing to read yet: the greeting and the composer float mid-screen
+   (reference) — the transcript block is sized by content, not stretched,
+   and the pane's free space centers the pair. */
+.transcript.is-empty {
+  flex: 0 0 auto;
+  flex-basis: 44vh;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: var(--sp-4);
+}
+
+.chat-pane:has(.transcript.is-empty) {
+  justify-content: flex-start;
 }
 
 .empty-state p {
@@ -462,7 +486,8 @@ button:disabled {
 .msg-user .bubble {
   max-width: 65%;
   padding: var(--sp-2) var(--sp-3);
-  background: var(--surface-2);
+  background: var(--accent-tint);
+  color: var(--text-1);
   border-radius: var(--radius-md);
   white-space: pre-wrap;
   overflow-wrap: break-word;
@@ -678,6 +703,27 @@ code.inline-code {
   animation: cursor-blink 1s steps(1) infinite;
 }
 
+/* Nothing streamed yet: a pulsing accent dot (reference). */
+.cursor.pulse {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  animation: cursor-pulse 1s ease-in-out infinite;
+}
+
+@keyframes cursor-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
 @keyframes cursor-blink {
   0%,
   100% {
@@ -696,15 +742,15 @@ code.inline-code {
   transform: translateX(-50%);
   bottom: calc(var(--sp-8) + var(--sp-2));
   z-index: var(--z-dropdown);
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
+  display: grid;
+  place-items: center;
+  width: var(--ctl-md);
   height: var(--ctl-md);
-  padding: 0 var(--sp-3);
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-full);
   background: var(--surface-1);
-  font-size: var(--text-sm);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
 }
 
 .jump-latest:hover {
@@ -726,12 +772,16 @@ code.inline-code {
   max-width: var(--measure);
   margin: 0 auto;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: var(--sp-2);
   background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: var(--sp-2);
+  border: none;
+  border-radius: var(--radius-full);
+  padding: var(--sp-2) var(--sp-3);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.05),
+    0 8px 24px rgb(0 0 0 / 0.08),
+    0 16px 48px rgb(0 0 0 / 0.06);
 }
 
 .composer-input {
@@ -792,7 +842,7 @@ code.inline-code {
 
 .composer-note {
   max-width: var(--measure);
-  margin: var(--sp-2) auto 0;
+  margin: 0 auto var(--sp-2);
   font-size: var(--text-xs);
   color: var(--text-3);
   text-align: center;
@@ -1088,12 +1138,8 @@ code.inline-code {
 }
 
 .admin-tab.active {
-  background: var(--accent-tint);
-  color: var(--accent-deep);
-}
-
-[data-theme='dark'] .admin-tab.active {
-  color: var(--accent);
+  background: var(--surface-2);
+  color: var(--text-1);
 }
 
 .admin-body {
@@ -1185,10 +1231,11 @@ code.inline-code {
 }
 
 .admin-card {
-  padding: var(--sp-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface-1);
+  padding: var(--sp-3) 0;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
 }
 
 .admin-card-head {
