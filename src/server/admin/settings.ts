@@ -15,16 +15,39 @@ import { dirname } from 'node:path';
 import { withLock } from '../storage/locks.js';
 import { atomicWrite } from '../storage/fsutil.js';
 import { DataPaths } from '../storage/paths.js';
+import type { AttachmentLimits } from '../attachments/store.js';
 
 const pairSchema = z.strictObject({
   providerId: z.string().min(1).max(64),
   modelId: z.string().min(1).max(256),
 });
 
+/** Attachment limit overrides (Phase 11); each field ≤ its env-bound max. */
+export const attachmentLimitsSchema = z.strictObject({
+  maxFileSize: z
+    .number()
+    .int()
+    .min(1)
+    .max(1024 * 1024 * 1024),
+  maxPerMessage: z.number().int().min(1).max(10),
+  userQuotaBytes: z
+    .number()
+    .int()
+    .min(1024)
+    .max(32 * 1024 * 1024 * 1024),
+  inlineTextBytes: z
+    .number()
+    .int()
+    .min(64)
+    .max(1024 * 1024),
+  pendingTtlMs: z.number().int().min(60_000),
+});
+
 export const settingsSchema = z.strictObject({
   registrationMode: z.enum(['open', 'closed']).optional(),
   defaultModel: pairSchema.nullable().optional(),
   hiddenModels: z.array(pairSchema).max(10_000).optional(),
+  attachmentLimits: attachmentLimitsSchema.optional(),
 });
 
 export type AdminSettings = z.infer<typeof settingsSchema>;
@@ -84,5 +107,11 @@ export class SettingsStore {
     return (this.cache.hiddenModels ?? []).some(
       (p) => p.providerId === providerId && p.modelId === modelId,
     );
+  }
+
+  /** Effective attachment limits: the file overrides the env defaults
+   *  once set (same layering as registrationMode). */
+  attachmentLimits(envDefaults: AttachmentLimits): AttachmentLimits {
+    return this.cache.attachmentLimits ?? envDefaults;
   }
 }

@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
@@ -86,6 +86,29 @@ export default async function globalSetup(): Promise<void> {
     models: ['mock-model-a', 'mock-model-b'],
     script: E2E_SCRIPT,
   });
+  // Pre-write providers.json so the Phase 11 e2e provider is vision-capable
+  // (the registry bootstraps only when the file is missing). The mock
+  // accepts any OpenAI-shaped image content parts and ignores them.
+  await mkdir(join(dataDir, '_system'), { recursive: true });
+  await writeFile(
+    join(dataDir, '_system', 'providers.json'),
+    JSON.stringify(
+      {
+        providers: [
+          {
+            id: 'local',
+            name: 'Local llama.cpp',
+            kind: 'openai-compatible',
+            baseUrl: mock.baseUrl,
+            capabilities: { vision: true },
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
   const port = await freePort();
   const server = spawn(process.execPath, ['dist/server/index.js'], {
     env: {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { JSX } from 'react';
 import {
   LogOut,
   Menu,
@@ -13,14 +14,20 @@ import {
   ArrowDown,
   Square,
   ArrowUp,
+  Paperclip,
+  X,
+  FileText,
+  Image as ImageIcon,
 } from 'lucide-react';
 import type {
+  AttachmentDTO,
+  AttachmentMetaDTO,
   ConversationMessageDTO,
   ConversationSummaryDTO,
   GenerationState,
   ModelGroupDTO,
 } from '@shared/types.js';
-import { api, ApiError, fetchSession } from './api.js';
+import { api, ApiError, deleteAttachment, fetchSession, uploadAttachment } from './api.js';
 import {
   clearResourceCache,
   setUnauthorizedHandler,
@@ -47,6 +54,73 @@ interface OptimisticMessage {
   tempId: string;
   content: string;
   serverId?: string;
+  /** Phase 11: staged attachment DTOs painted instantly with the bubble. */
+  attachments?: AttachmentDTO[];
+}
+
+/** One staged composer attachment (Phase 11): uploading → ready, or removed
+ *  on error (the toast carries the type/size/quota reason). */
+interface StagedAttachment {
+  key: string;
+  name: string;
+  status: 'uploading' | 'ready';
+  /** Upload progress, 0..1. */
+  progress: number;
+  meta?: AttachmentMetaDTO;
+  abort: () => void;
+}
+
+const MAX_STAGED = 10;
+const REJECTED_EXTS = /\.(svg|html?)$/i;
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** One attachment on a sent message (Phase 11): thumbnail for images,
+ *  download chip for text, a placeholder when the blob is gone (a missing
+ *  attachment is a state, never an error). */
+function AttachmentView({ attachment }: { attachment: AttachmentDTO }): JSX.Element {
+  if (attachment.missing) {
+    return (
+      <span className="attachment-chip missing" title="This attachment is no longer available">
+        <FileText size={13} aria-hidden="true" />
+        Missing attachment
+      </span>
+    );
+  }
+  if (attachment.kind === 'image') {
+    return (
+      <a
+        className="attachment-thumb-link"
+        href={`/api/attachments/${attachment.id}/content`}
+        target="_blank"
+        rel="noreferrer"
+        title={attachment.filename}
+      >
+        <img
+          className="attachment-thumb"
+          src={`/api/attachments/${attachment.id}/content`}
+          alt={attachment.filename}
+          loading="lazy"
+        />
+      </a>
+    );
+  }
+  return (
+    <a
+      className="attachment-chip"
+      href={`/api/attachments/${attachment.id}/content`}
+      download={attachment.filename}
+      title={`${attachment.filename} (${formatBytes(attachment.size)})`}
+    >
+      <FileText size={13} aria-hidden="true" />
+      <span className="attachment-chip-name">{attachment.filename}</span>
+      <span className="attachment-chip-size">{formatBytes(attachment.size)}</span>
+    </a>
+  );
 }
 
 let optimisticCounter = 0;
@@ -92,6 +166,10 @@ export function App() {
   const [live, setLive] = useState<LiveGeneration | null>(null);
   const [optimistic, setOptimistic] = useState<OptimisticMessage | null>(null);
   const [input, setInput] = useState('');
+  // Phase 11: staged attachments + the hidden file input.
+  const [staged, setStaged] = useState<StagedAttachment[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [renaming, setRenaming] = useState<ConversationSummaryDTO | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [deleting, setDeleting] = useState<ConversationSummaryDTO | null>(null);
@@ -513,16 +591,109 @@ export function App() {
   const malformedActive =
     activeConversation !== undefined && activeConversation.malformed && messages === undefined;
 
+  /* ---------- attachments (Phase 11) ---------- */
+
+  // Stages files: quick client-side hints (SVG/HTML, the 10-per-message
+  // format cap), then upload with progress. Type/size/quota rejections
+  // come back from the server and surface as toasts; failed chips are
+  // dropped (nothing was stored).
+  const addFiles = (files: FileList | File[]) => {
+    if (generating) return;
+    // Client-side hints only (the server re-validates everything): cap at
+    // the format's 10, refuse SVG/HTML and empty files up front.
+    const accepted: File[] = [];
+    for (const file of Array.from(files)) {
+      if (staged.length + accepted.length >= MAX_STAGED) {
+        toast(`At most ${MAX_STAGED} attachments per message`, 'error');
+        break;
+      }
+      if (REJECTED_EXTS.test(file.name)) {
+        toast(`"${file.name}" — SVG and HTML files aren't supported`, 'error');
+        continue;
+      }
+      if (file.size === 0) {
+        toast(`"${file.name}" is empty`, 'error');
+        continue;
+      }
+      accepted.push(file);
+    }
+    if (accepted.length === 0) return;
+    // Uploads start OUTSIDE any state updater (Strict Mode double-invokes
+    // updater functions; each upload must start exactly once).
+    const entries: StagedAttachment[] = accepted.map((file) => {
+      const key = `att-${(optimisticCounter += 1)}`;
+      const { promise, abort } = uploadAttachment(file, (fraction) => {
+        setStaged((cur) => cur.map((a) => (a.key === key ? { ...a, progress: fraction } : a)));
+      });
+      const entry: StagedAttachment = {
+        key,
+        name: file.name,
+        status: 'uploading',
+        progress: 0,
+        abort,
+      };
+      void promise
+        .then((meta) => {
+          setStaged((cur) => cur.map((a) => (a.key === key ? { ...a, status: 'ready', meta } : a)));
+        })
+        .catch((e: Error) => {
+          // Nothing was stored server-side; the toast carries the
+          // type/size/quota reason.
+          setStaged((cur) => cur.filter((a) => a.key !== key));
+          if (!(e instanceof ApiError) || !e.isUnauthenticated) {
+            toast(`${file.name}: ${e.message}`, 'error');
+          }
+        });
+      return entry;
+    });
+    setStaged((current) => [...current, ...entries]);
+  };
+
+  const removeStaged = (key: string) => {
+    setStaged((current) => {
+      const entry = current.find((a) => a.key === key);
+      if (entry === undefined) return current;
+      entry.abort();
+      // A finished upload is pending server-side: free the quota. Linked
+      // attachments can't be deleted (the server rejects those); the chip
+      // here is always pre-send, so pending is the only case.
+      if (entry.meta !== undefined) {
+        void deleteAttachment(entry.meta.id).catch(() => {});
+      }
+      return current.filter((a) => a.key !== key);
+    });
+  };
+
+  const stagedUploading = staged.some((a) => a.status === 'uploading');
+  const readyAttachments = staged
+    .filter((a) => a.status === 'ready' && a.meta !== undefined)
+    .map((a) => a.meta!);
+  const stagedHasImages = readyAttachments.some((m) => m.kind === 'image');
+
   const send = () => {
     const text = input.trim();
-    if (!text || !selection || !activeId || live) return;
+    if (!text || !selection || !activeId || live || stagedUploading) return;
+    const attachmentIds = readyAttachments.map((m) => m.id);
     setInput('');
+    setStaged([]);
     // Optimistic user message: painted now, reconciled by the server's
     // userMessageId from the 202, rolled back with the draft on failure.
     setOptimistic({
       conversationId: activeId,
       tempId: `tmp-${(optimisticCounter += 1)}`,
       content: text,
+      ...(attachmentIds.length > 0
+        ? {
+            attachments: readyAttachments.map((m): AttachmentDTO => ({
+              id: m.id,
+              filename: m.filename,
+              mediaType: m.mediaType,
+              kind: m.kind,
+              size: m.size,
+              missing: false,
+            })),
+          }
+        : {}),
     });
     setLive({ id: 'pending', state: 'pending', content: '', reasoning: '' });
     wrap(
@@ -537,6 +708,7 @@ export function App() {
           providerId: selection.providerId,
           model: selection.model,
           content: text,
+          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         }),
       }),
     )
@@ -548,6 +720,11 @@ export function App() {
         setOptimistic(null);
         setLive(null);
         setInput(text); // the draft comes back exactly as typed
+        setStaged((current) =>
+          // Staged chips come back too — the server rejected the send, so
+          // every attachment is still pending and reusable.
+          current.map((a) => ({ ...a })),
+        );
         if (!(e instanceof ApiError) || !e.isUnauthenticated) {
           toast(e.message, 'error');
         }
@@ -884,7 +1061,16 @@ export function App() {
                           return (
                             <div key={m.id} className={`msg msg-${m.role}`}>
                               {m.role === 'user' ? (
-                                <div className="bubble">{m.content}</div>
+                                <div className="bubble">
+                                  {m.attachments !== undefined && m.attachments.length > 0 && (
+                                    <div className="message-attachments">
+                                      {m.attachments.map((a) => (
+                                        <AttachmentView key={a.id} attachment={a} />
+                                      ))}
+                                    </div>
+                                  )}
+                                  {m.content}
+                                </div>
                               ) : (
                                 <>
                                   {m.role === 'assistant' && m.reasoning !== undefined && (
@@ -912,7 +1098,17 @@ export function App() {
                         })}
                         {optimistic !== null && optimistic.conversationId === activeId && (
                           <div className="msg msg-user" key={optimistic.tempId}>
-                            <div className="bubble">{optimistic.content}</div>
+                            <div className="bubble">
+                              {optimistic.attachments !== undefined &&
+                                optimistic.attachments.length > 0 && (
+                                  <div className="message-attachments">
+                                    {optimistic.attachments.map((a) => (
+                                      <AttachmentView key={a.id} attachment={a} />
+                                    ))}
+                                  </div>
+                                )}
+                              {optimistic.content}
+                            </div>
                           </div>
                         )}
                         {live && (
@@ -951,8 +1147,82 @@ export function App() {
                   </button>
                 )}
 
-                <div className="composer">
+                <div
+                  className={`composer${dragOver ? ' drag-over' : ''}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOver(true);
+                  }}
+                  onDragLeave={(e) => {
+                    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                    setDragOver(false);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOver(false);
+                    if (e.dataTransfer.files.length > 0) addFiles(e.dataTransfer.files);
+                  }}
+                >
+                  {staged.length > 0 && (
+                    <div className="staged-attachments" aria-label="Staged attachments">
+                      {staged.map((a) => (
+                        <span
+                          key={a.key}
+                          className={`staged-chip${a.status === 'uploading' ? ' uploading' : ''}`}
+                        >
+                          {a.meta !== undefined && a.meta.kind === 'image' ? (
+                            <ImageIcon size={13} aria-hidden="true" />
+                          ) : (
+                            <FileText size={13} aria-hidden="true" />
+                          )}
+                          <span className="staged-chip-name" title={a.name}>
+                            {a.name}
+                          </span>
+                          {a.status === 'uploading' ? (
+                            <span className="staged-chip-progress">
+                              {Math.round(a.progress * 100)}%
+                            </span>
+                          ) : (
+                            <span className="staged-chip-size">{formatBytes(a.meta!.size)}</span>
+                          )}
+                          <button
+                            type="button"
+                            className="staged-chip-remove"
+                            aria-label={`Remove ${a.name}`}
+                            onClick={() => removeStaged(a.key)}
+                          >
+                            <X size={12} aria-hidden="true" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="composer-inner">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      className="attach-input"
+                      aria-hidden="true"
+                      tabIndex={-1}
+                      accept=".png,.jpg,.jpeg,.webp,.gif,.txt,.text,.log,.md,.markdown,.csv,.tsv,.json,.jsonl,.ndjson,.yml,.yaml,.toml,.ini,.cfg,.env,.xml,.css,.js,.mjs,.cjs,.jsx,.ts,.tsx,.py,.rb,.go,.rs,.c,.h,.cpp,.hpp,.cc,.cs,.java,.kt,.swift,.php,.sh,.bash,.zsh,.sql,.graphql,.gql,.diff,.patch,image/png,image/jpeg,image/gif,image/webp,text/plain"
+                      onChange={(e) => {
+                        if (e.target.files !== null && e.target.files.length > 0) {
+                          addFiles(e.target.files);
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="attach-btn"
+                      aria-label="Attach files"
+                      title="Attach files"
+                      disabled={!activeId || malformedActive || generatingHere}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <Paperclip size={16} aria-hidden="true" />
+                    </button>
                     <textarea
                       className="composer-input"
                       placeholder="Send a message..."
@@ -961,6 +1231,12 @@ export function App() {
                       disabled={!activeId || malformedActive || generatingHere}
                       aria-label="Message"
                       onChange={(e) => setInput(e.target.value)}
+                      onPaste={(e) => {
+                        if (e.clipboardData.files.length > 0) {
+                          e.preventDefault();
+                          addFiles(e.clipboardData.files);
+                        }
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.shiftKey) {
                           e.preventDefault();
@@ -973,6 +1249,7 @@ export function App() {
                       selection={selection}
                       onSelect={selectModel}
                       pending={modelsRes.pending}
+                      hasImages={stagedHasImages}
                     />
                     {generatingHere ? (
                       <button className="stop-btn" aria-label="Stop" onClick={cancel}>
@@ -982,7 +1259,13 @@ export function App() {
                       <button
                         className="send-btn"
                         aria-label="Send"
-                        disabled={!input.trim() || !selection || !activeId || malformedActive}
+                        disabled={
+                          !input.trim() ||
+                          !selection ||
+                          !activeId ||
+                          malformedActive ||
+                          stagedUploading
+                        }
                         onClick={send}
                       >
                         <ArrowUp size={16} aria-hidden="true" />

@@ -6,9 +6,16 @@ export interface HealthDTO {
 }
 
 /** Provider chat message sent to the model. Reasoning is never sent back. */
+export type ProviderContentPart =
+  | { type: 'text'; text: string }
+  /** OpenAI-style image part (Phase 11); `url` is a data: URL. Sent only
+   *  when the model has the vision capability. */
+  | { type: 'image_url'; image_url: { url: string } };
+
 export interface ProviderChatMessage {
   role: 'system' | 'user' | 'assistant';
-  content: string;
+  /** Plain text, or content parts when the message carries images. */
+  content: string | ProviderContentPart[];
 }
 
 export type GenerationState =
@@ -36,6 +43,9 @@ export interface ModelGroupDTO {
    * now past its TTL or whose latest refresh failed. */
   stale: boolean;
   models: string[];
+  /** Provider-level vision capability (Phase 11): models in this group
+   * accept image attachments. Absent means not recorded. */
+  vision?: boolean;
 }
 
 export interface ModelListDTO {
@@ -73,6 +83,31 @@ export interface ConversationListDTO {
   conversations: ConversationSummaryDTO[];
 }
 
+/** Hydrated attachment reference on a user message (Phase 11). */
+export interface AttachmentDTO {
+  id: string;
+  filename: string;
+  mediaType: string;
+  kind: 'image' | 'text';
+  size: number;
+  /** True when the blob/meta is gone (contracts §7): the UI shows a
+   * placeholder; prompt assembly skips it. Never malformed. */
+  missing: boolean;
+}
+
+/** Upload/attachment metadata DTO (Phase 11); no paths, no owner id. */
+export interface AttachmentMetaDTO {
+  id: string;
+  filename: string;
+  mediaType: string;
+  kind: 'image' | 'text';
+  size: number;
+  /** Null while the attachment is not yet referenced by a message. */
+  conversationId: string | null;
+  messageId: string | null;
+  createdAt: string;
+}
+
 export interface ConversationMessageDTO {
   id: string;
   role: 'system' | 'user' | 'assistant';
@@ -84,8 +119,8 @@ export interface ConversationMessageDTO {
   /** Assistant-only: informational provider/model attributes. */
   provider?: string;
   model?: string;
-  /** User-only: attachment ids (Phase 11). */
-  attachments?: string[];
+  /** User-only: hydrated attachments (Phase 11). */
+  attachments?: AttachmentDTO[];
 }
 
 export interface ConversationDTO {

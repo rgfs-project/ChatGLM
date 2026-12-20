@@ -23,6 +23,8 @@ import type { ConversationStore } from '../storage/conversations.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import { providerConfigSchema } from '../providers/registry.js';
 import type { SettingsStore } from '../admin/settings.js';
+import { attachmentLimitsSchema } from '../admin/settings.js';
+import type { AttachmentLimits } from '../attachments/store.js';
 import type { AuditLog } from '../admin/audit.js';
 import type { GenerationManager } from '../generations/manager.js';
 
@@ -74,6 +76,7 @@ const settingsPatchSchema = z.strictObject({
     )
     .max(10_000)
     .optional(),
+  attachmentLimits: attachmentLimitsSchema.optional(),
 });
 
 const rebuildSchema = z.strictObject({ userId: z.string().uuid().optional() });
@@ -84,6 +87,8 @@ export interface AdminRouteDeps {
   store: ConversationStore;
   registry: ProviderRegistry;
   settings: SettingsStore;
+  /** Phase 11: env defaults for the effective attachment limits. */
+  attachmentEnvDefaults?: AttachmentLimits;
   audit: AuditLog;
   manager: GenerationManager;
   logger: Logger;
@@ -410,6 +415,11 @@ export function adminRouter(deps: AdminRouteDeps): Router {
         effectiveRegistrationMode: deps.settings.registrationMode(
           process.env.REGISTRATION_MODE === 'open' ? 'open' : 'closed',
         ),
+        ...(deps.attachmentEnvDefaults
+          ? {
+              effectiveAttachmentLimits: deps.settings.attachmentLimits(deps.attachmentEnvDefaults),
+            }
+          : {}),
       });
     } catch (err) {
       next(err);

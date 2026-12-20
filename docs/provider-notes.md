@@ -45,3 +45,31 @@ llama.cpp builds (no standard field carries vision/reasoning flags), so
 is passed through verbatim. Model-list shape (`{ data: [{ id }] }`) is
 validated strictly; anything unexpected is a normalized provider error and
 never replaces the last good cache.
+
+## Phase 11: multimodal image parts (UNVERIFIED)
+
+When `capabilities.vision` is set on a provider, image attachments are sent
+as OpenAI-style content parts on the newest user message:
+
+```json
+{
+  "role": "user",
+  "content": [
+    { "type": "text", "text": "what do you see?" },
+    { "type": "image_url", "image_url": { "url": "data:image/png;base64,..." } }
+  ]
+}
+```
+
+**This exact format has NOT been verified against a real llama.cpp
+multimodal build** (no `LLAMA_BASE_URL` with a projector-loaded vision model
+was available during Phase 11; the in-repo mock provider accepts and ignores
+the parts). Deployments using vision must verify the shape against their
+llama-server build — llama.cpp historically accepts both `image_url` (with
+data URIs) and base64 `images` fields depending on version — and record the
+verified format here. Text-only models reject the pair server-side with
+`MODEL_CAPABILITY_UNSUPPORTED` before anything is persisted; images in
+*older* messages of a non-vision model are skipped with a logged warning
+(documented decision, contracts §7). Each image is charged against the
+context budget with a documented flat 1024-token estimate
+(`IMAGE_TOKEN_ESTIMATE` in `src/server/storage/prompt.ts`).

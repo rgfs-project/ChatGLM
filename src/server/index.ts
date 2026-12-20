@@ -8,6 +8,8 @@ import { ProviderRegistry } from './providers/registry.js';
 import { GenerationManager } from './generations/manager.js';
 import { CheckpointStore } from './generations/checkpoints.js';
 import { ConversationStore } from './storage/conversations.js';
+import { AttachmentStore } from './attachments/store.js';
+import type { AttachmentLimits } from './attachments/store.js';
 import { cleanupTempFilesRecursive } from './storage/fsutil.js';
 import { UserStore } from './auth/users.js';
 import { SessionStore } from './auth/sessions.js';
@@ -20,6 +22,16 @@ const logger: Logger = createLogger(config.LOG_LEVEL);
 
 const dataRoot = resolve(config.DATA_DIR);
 const store = new ConversationStore(dataRoot);
+
+// Phase 11: attachment storage under data/<user>/attachments/.
+const attachments = new AttachmentStore(dataRoot);
+const attachmentEnvDefaults: AttachmentLimits = {
+  maxFileSize: config.ATTACHMENT_MAX_FILE_SIZE,
+  maxPerMessage: config.ATTACHMENT_MAX_PER_MESSAGE,
+  userQuotaBytes: config.ATTACHMENT_USER_QUOTA,
+  inlineTextBytes: config.ATTACHMENT_INLINE_TEXT,
+  pendingTtlMs: config.ATTACHMENT_PENDING_TTL,
+};
 
 // Phase 9: admin settings (loaded before boot completes) + audit log.
 const settings = new SettingsStore(config.DATA_DIR);
@@ -61,6 +73,23 @@ async function boot(): Promise<void> {
   const swept = await sessions.sweep();
   await registry.load();
   const interrupted = await checkpoints.finalizeInterrupted(store, logger);
+  // Phase 11 (contracts §7): incomplete uploads removed, pending
+  // attachments past the TTL garbage-collected, links reconciled from the
+  // canonical Markdown (heals a crash between the user-message write and
+  // the link update).
+  const attachmentStats = await attachments.startupMaintenance({
+    limits: settings.attachmentLimits(attachmentEnvDefaults),
+    listConversations: async (userId) => store.listFromIndex(userId),
+    readConversation: async (userId, conversationId) => {
+      const r = await store.readDoc(userId, conversationId);
+      if (!r.ok) return null;
+      return r.doc.blocks.map((b) => ({
+        type: b.type,
+        id: b.id,
+        attachments: b.type === 'user' ? b.attachments : undefined,
+      }));
+    },
+  });
   const providerIds = registry.listInfos().map((p) => p.id);
   logger.info('server_started_prep', {
     usersIndexed: rebuilt,
@@ -69,6 +98,9 @@ async function boot(): Promise<void> {
     providers: providerIds,
     interruptedGenerations: interrupted.finalized,
     interruptedSkipped: interrupted.skipped,
+    attachmentIncomplete: attachmentStats.incompleteRemoved,
+    attachmentPendingGc: attachmentStats.pendingGc,
+    attachmentReconciled: attachmentStats.reconciled,
   });
   // Warm model caches in the background; discovery failures never block boot.
   for (const id of providerIds) void registry.refresh(id).catch(() => {});
@@ -81,6 +113,8 @@ const app = createApp({
   store,
   settings,
   audit,
+  attachments,
+  attachmentLimits: () => settings.attachmentLimits(attachmentEnvDefaults),
   auth: {
     users,
     sessions,

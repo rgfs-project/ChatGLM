@@ -106,6 +106,17 @@ async function waitForTerminalState(
   }
 }
 
+/** Polls (bounded) until the condition returns truthy; resolves with it. */
+async function waitFor<T>(fn: () => Promise<T | null | undefined>, timeoutMs = 5000): Promise<T> {
+  const t0 = Date.now();
+  for (;;) {
+    const value = await fn();
+    if (value) return value;
+    if (Date.now() - t0 > timeoutMs) throw new Error('condition not met in time');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
 describe('conversations API', () => {
   it('lists, creates, gets, renames, deletes', async () => {
     const id = await createConversation('My chat');
@@ -237,9 +248,13 @@ describe('generation flow (contracts §4)', () => {
     expect(res.status).toBe(202);
     const snap = await waitForTerminalState(m, res.body.generationId);
     expect(snap.state).toBe('failed');
-    await new Promise((r) => setTimeout(r, 10));
-    const convo = await request(app).get(`/api/conversations/${id}`);
-    const asst = convo.body.messages.at(-1);
+    // The terminal write is async: poll (bounded) until the assistant
+    // block is durable — never a fixed sleep masking the race.
+    const asst = await waitFor(async () => {
+      const c = await request(app).get(`/api/conversations/${id}`);
+      const last = c.body.messages.at(-1);
+      return last && last.role === 'assistant' ? last : null;
+    });
     expect(asst.role).toBe('assistant');
     expect(asst.status).toBe('failed');
     expect(asst.content).toBe('');

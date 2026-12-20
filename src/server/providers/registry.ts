@@ -356,6 +356,8 @@ export class ProviderRegistry {
     await this.warm({ timeoutMs: opts.warmupMs ?? 2500 });
     const groups: ModelGroupDTO[] = [];
     for (const e of this.entries.values()) {
+      const vision = e.config.capabilities?.vision;
+      const visionField = vision === undefined ? {} : { vision };
       if (e.status === 'disabled') {
         groups.push({
           providerId: e.config.id,
@@ -363,6 +365,7 @@ export class ProviderRegistry {
           status: 'disabled',
           stale: false,
           models: [],
+          ...visionField,
         });
         continue;
       }
@@ -372,9 +375,16 @@ export class ProviderRegistry {
         status: e.models.length > 0 ? 'available' : 'unavailable',
         stale: this.isStale(e),
         models: e.models,
+        ...visionField,
       });
     }
     return groups;
+  }
+
+  /** Phase 11: the provider-level vision capability (absent = not
+   *  recorded, treated as no vision). */
+  visionFor(providerId: string): boolean {
+    return this.entries.get(providerId)?.config.capabilities?.vision === true;
   }
 
   private isStale(e: ProviderEntry): boolean {

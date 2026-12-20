@@ -1636,3 +1636,184 @@ html[data-keyboard] {
     padding-top: var(--sp-4);
   }
 }
+
+/* ---------- Attachments (Phase 11) ---------- */
+
+/* The native picker input is fully hidden; the paperclip button drives it. */
+.attach-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.attach-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--ctl-lg);
+  height: var(--ctl-lg);
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-3);
+}
+
+.attach-btn:not(:disabled):hover {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+.attach-btn:disabled {
+  opacity: 0.5;
+}
+
+.attach-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* Drag-over: the composer card itself is the drop target. */
+.composer.drag-over .composer-inner {
+  border-color: var(--accent);
+  outline: 1px solid var(--accent);
+}
+
+/* Staged chips sit on their own row above the composer card. */
+.staged-attachments {
+  max-width: var(--measure);
+  margin: 0 auto var(--sp-2);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.staged-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  max-width: 240px;
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  color: var(--text-1);
+}
+
+.staged-chip.uploading {
+  color: var(--text-3);
+}
+
+.staged-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.staged-chip-progress,
+.staged-chip-size {
+  flex: none;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.staged-chip-remove {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-3);
+}
+
+.staged-chip-remove:hover {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+.staged-chip-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* Sent attachments inside a user bubble. */
+.message-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+
+.attachment-thumb-link {
+  flex: none;
+  display: block;
+  border-radius: var(--radius-md);
+}
+
+.attachment-thumb {
+  display: block;
+  max-width: 200px;
+  max-height: 200px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  object-fit: contain;
+}
+
+.attachment-thumb-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  max-width: 240px;
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  color: var(--text-1);
+  text-decoration: none;
+}
+
+.attachment-chip:hover {
+  background: var(--surface-1);
+}
+
+.attachment-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.attachment-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip-size {
+  flex: none;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.attachment-chip.missing {
+  color: var(--text-3);
+  font-style: italic;
+  background: transparent;
+  border-style: dashed;
+}
+
+/* Model selector: flagged when images are staged but the group lacks vision. */
+.model-status.novision {
+  color: var(--warn, var(--text-2));
+  background: var(--surface-2);
+}

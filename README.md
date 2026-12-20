@@ -94,7 +94,7 @@ and `PROVIDER_HOST_ALLOWLIST` in `.env.example`).
 
 ## Data Storage
 
-All persistent state lives under `data/`. Back up the entire directory; `index/` and `users.index.json` are derived and rebuildable. Single-process deployment only: no multi-host coordination is supported.
+All persistent state lives under `data/`. Back up the entire directory — that includes uploaded attachments (`data/<user-uuid>/attachments/`), which are part of a user's data and have no other copy; `index/` and `users.index.json` are derived and rebuildable. Single-process deployment only: no multi-host coordination is supported.
 
 ```
 data/
@@ -111,6 +111,28 @@ data/
     ├── settings.json                # Admin settings
     └── audit/                       # Admin audit log
 ```
+
+## Attachments
+
+Users can attach images (PNG, JPEG, WebP, GIF) and text files (plain text,
+Markdown, CSV, JSON, common source-code extensions) to messages. Types are
+determined by content sniffing — SVG and HTML are rejected, and the uploaded
+filename is display metadata only. Images reach the model only when its
+provider is marked `capabilities.vision` in `_system/providers.json`;
+text attachments are inlined into the prompt.
+
+Default limits (env-overridable; admins can also set them under Settings):
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `ATTACHMENT_MAX_FILE_SIZE` | 20 MB | Max size per file, enforced mid-upload |
+| `ATTACHMENT_MAX_PER_MESSAGE` | 4 (max 10) | Max attachments per message |
+| `ATTACHMENT_USER_QUOTA` | 100 MB | Max total attachment bytes per user |
+| `ATTACHMENT_INLINE_TEXT` | 20 KB | Max inlined text per attachment (truncated with a visible marker) |
+| `ATTACHMENT_PENDING_TTL` | 24 h | Unreferenced uploads are garbage-collected after this |
+
+Virus scanning is out of scope: deployed instances should run their own
+scanner over `data/` if uploads are accepted from untrusted users.
 
 ## Documentation
 

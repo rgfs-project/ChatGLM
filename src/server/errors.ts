@@ -24,6 +24,10 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   [ErrorCode.ENDPOINT_NOT_ALLOWED]: 400,
   [ErrorCode.LAST_ADMIN]: 409,
   [ErrorCode.MODEL_HIDDEN]: 403,
+  [ErrorCode.UNSUPPORTED_MEDIA_TYPE]: 415,
+  [ErrorCode.QUOTA_EXCEEDED]: 413,
+  [ErrorCode.ATTACHMENT_LIMIT]: 413,
+  [ErrorCode.MODEL_CAPABILITY_UNSUPPORTED]: 422,
 };
 
 /**

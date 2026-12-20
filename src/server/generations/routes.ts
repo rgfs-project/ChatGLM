@@ -6,7 +6,8 @@ import { AppError } from '../errors.js';
 import { parseBody, parseParams, UUID_RE } from '../validation.js';
 import { isTerminal, type GenerationEvent, type GenerationManager } from './manager.js';
 import type { ConversationStore } from '../storage/conversations.js';
-import { assemblePrompt } from '../storage/prompt.js';
+import { assemblePrompt, type PromptAttachment } from '../storage/prompt.js';
+import type { AttachmentStore, AttachmentLimits, AttachmentMeta } from '../attachments/store.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import { uuid } from '../util.js';
 
@@ -22,6 +23,9 @@ const startSchema = z.strictObject({
     .string()
     .min(1)
     .max(128 * 1024),
+  // Phase 11: pending attachment ids (verified owned + pending under the
+  // conversation lock; ≤ 10 matches the format's attribute limit).
+  attachmentIds: z.array(z.string().regex(UUID_RE)).max(10).optional(),
 });
 
 function sse(res: Response, id: number, event: string, data: unknown): void {
@@ -41,6 +45,11 @@ export interface GenerationRouteDeps {
   users?: { readUser: (userId: string) => Promise<{ status: 'active' | 'disabled' } | null> };
   /** Phase 9: hidden-model policy; may reject the pair for this user. */
   authorizeModel?: (userId: string, providerId: string, modelId: string) => Promise<void>;
+  /** Phase 11: attachment store + effective limits. */
+  attachments?: {
+    store: AttachmentStore;
+    limits: () => AttachmentLimits;
+  };
   logger?: { warn: (msg: string, fields?: Record<string, unknown>) => void };
 }
 
@@ -52,6 +61,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
       const body = parseBody(startSchema, req);
       const userId = deps.userId(req);
       const { conversationId, providerId, model, content } = body;
+      const attachmentIds = body.attachmentIds ?? [];
 
       // Everything below runs under the conversation lock: parse →
       // generation-in-progress → provider/model validation → prompt budget →
@@ -80,18 +90,123 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
         if (deps.authorizeModel) {
           await deps.authorizeModel(deps.userId(req), providerId, model);
         }
+        // Phase 11: every id must be owned by this user and still pending;
+        // per-message limit + duplicates rejected here. Nothing is
+        // persisted yet.
+        const attachmentDeps = deps.attachments;
+        if (attachmentIds.length > 0 && attachmentDeps === undefined) {
+          throw new AppError(ErrorCode.VALIDATION, 'Attachments are not available');
+        }
+        const newAttachmentMetas =
+          attachmentIds.length > 0 && attachmentDeps !== undefined
+            ? await attachmentDeps.store.verifyPendingForSend(
+                userId,
+                attachmentIds,
+                attachmentDeps.limits(),
+              )
+            : [];
+        const vision = deps.registry.visionFor(providerId);
+        // Vision gate (contracts §7): images to a non-vision model fail
+        // BEFORE anything is persisted.
+        if (newAttachmentMetas.some((m) => m.kind === 'image') && !vision) {
+          throw new AppError(
+            ErrorCode.MODEL_CAPABILITY_UNSUPPORTED,
+            'This model cannot accept image attachments',
+          );
+        }
+        // Preload every attachment the prompt may reference (history ids
+        // from the doc + the new ids). All IO happens here, under the
+        // conversation lock; assemblePrompt stays pure.
+        const attachments = new Map<string, PromptAttachment>();
+        if (attachmentDeps !== undefined) {
+          const historyIds = new Set<string>();
+          for (const b of r.doc.blocks) {
+            if (b.type === 'user' && b.attachments !== undefined) {
+              for (const id of b.attachments) historyIds.add(id);
+            }
+          }
+          const limits = attachmentDeps.limits();
+          const load = async (id: string, isNew: boolean): Promise<void> => {
+            const meta: AttachmentMeta | null = await attachmentDeps.store.readMeta(userId, id);
+            if (meta === null) {
+              attachments.set(id, { id, filename: '', kind: 'text', missing: true });
+              return;
+            }
+            if (meta.kind === 'text') {
+              const full = await attachmentDeps.store.readTextAttachment(userId, meta);
+              const byteLen = Buffer.byteLength(full, 'utf8');
+              const truncated = byteLen > limits.inlineTextBytes;
+              const shown = truncated
+                ? Buffer.from(full, 'utf8').subarray(0, limits.inlineTextBytes).toString('utf8')
+                : full;
+              attachments.set(id, {
+                id,
+                filename: meta.filename,
+                kind: 'text',
+                text: shown,
+                ext: meta.filename.includes('.')
+                  ? meta.filename.slice(meta.filename.lastIndexOf('.') + 1).toLowerCase()
+                  : 'txt',
+                truncated,
+              });
+              return;
+            }
+            // Image: read (and base64) only when the model has vision and
+            // the message can carry it; history images without vision are
+            // skipped with a warning (documented decision).
+            const readImage = vision && (isNew || historyIds.has(id));
+            attachments.set(id, {
+              id,
+              filename: meta.filename,
+              kind: 'image',
+              ...(readImage
+                ? { imageDataUrl: await attachmentDeps.store.readImageAsDataUrl(userId, meta) }
+                : {}),
+            });
+          };
+          await Promise.all([
+            ...[...historyIds].map((id) => load(id, false)),
+            ...newAttachmentMetas.map((m) => load(m.id, true)),
+          ]);
+        }
         const prompt = assemblePrompt(r.doc, content, {
           contextTokens: deps.registry.contextTokensFor(providerId),
           reservedOutputTokens: deps.reservedOutputTokens,
+          ...(attachmentDeps !== undefined
+            ? {
+                vision,
+                attachments,
+                newUserAttachmentIds: attachmentIds,
+                onAttachmentSkipped: (id, reason) => {
+                  deps.logger?.warn('attachment_prompt_skip', {
+                    attachmentId: id,
+                    reason,
+                    conversationId,
+                  });
+                },
+              }
+            : {}),
         });
         const userMessageId = uuid();
         const assistantMessageId = uuid();
         const generationId = uuid();
-        // INV-08: durable before 202.
+        // INV-08: durable before 202. The ids become the canonical
+        // `attachments` attribute (formatVersion 1 is unchanged).
         await deps.store.appendUserMessage(userId, conversationId, {
           id: userMessageId,
           content,
+          ...(attachmentIds.length > 0 ? { attachments: attachmentIds } : {}),
         });
+        // Linked after the durable write (contracts §7): a crash in
+        // between is healed by the startup reconciliation.
+        if (attachmentDeps !== undefined && newAttachmentMetas.length > 0) {
+          await attachmentDeps.store.linkAll(
+            userId,
+            newAttachmentMetas,
+            conversationId,
+            userMessageId,
+          );
+        }
         deps.manager.start({
           ownerId: userId,
           conversationId,

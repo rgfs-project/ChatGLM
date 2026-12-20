@@ -571,6 +571,21 @@ interface AdminSettings {
   defaultModel?: { providerId: string; modelId: string } | null;
   hiddenModels?: Array<{ providerId: string; modelId: string }>;
   effectiveRegistrationMode?: 'open' | 'closed';
+  /** Phase 11: attachment limit overrides (absent → env defaults). */
+  attachmentLimits?: {
+    maxFileSize: number;
+    maxPerMessage: number;
+    userQuotaBytes: number;
+    inlineTextBytes: number;
+    pendingTtlMs: number;
+  };
+  effectiveAttachmentLimits?: {
+    maxFileSize: number;
+    maxPerMessage: number;
+    userQuotaBytes: number;
+    inlineTextBytes: number;
+    pendingTtlMs: number;
+  };
 }
 
 function SettingsView(): JSX.Element {
@@ -597,6 +612,24 @@ function SettingsView(): JSX.Element {
   );
   const [defaultProvider, setDefaultProvider] = useState('');
   const [defaultModel, setDefaultModel] = useState('');
+  // Phase 11: attachment limit inputs, prefilled from the effective values.
+  const [limitForm, setLimitForm] = useState({
+    maxFileSize: '',
+    maxPerMessage: '',
+    userQuotaBytes: '',
+    inlineTextBytes: '',
+  });
+  const limitsPair = data?.attachmentLimits ?? data?.effectiveAttachmentLimits;
+  useEffect(() => {
+    if (limitsPair) {
+      setLimitForm({
+        maxFileSize: String(Math.round(limitsPair.maxFileSize / (1024 * 1024))),
+        maxPerMessage: String(limitsPair.maxPerMessage),
+        userQuotaBytes: String(Math.round(limitsPair.userQuotaBytes / (1024 * 1024))),
+        inlineTextBytes: String(Math.round(limitsPair.inlineTextBytes / 1024)),
+      });
+    }
+  }, [limitsPair]);
 
   const defaultPair = data?.defaultModel;
   useEffect(() => {
@@ -744,10 +777,124 @@ function SettingsView(): JSX.Element {
               </button>
             </div>
           </div>
+
+          <div className="admin-setting">
+            <h3>Attachment limits</h3>
+            <p className="admin-quiet">
+              Upload caps for every user. Blank fields follow the server defaults
+              {data.effectiveAttachmentLimits !== undefined && (
+                <>
+                  {' '}
+                  (currently {formatLimitBytes(data.effectiveAttachmentLimits.maxFileSize)} per
+                  file, {data.effectiveAttachmentLimits.maxPerMessage} per message,{' '}
+                  {formatLimitBytes(data.effectiveAttachmentLimits.userQuotaBytes)} per user)
+                </>
+              )}
+              .
+            </p>
+            <div className="admin-inline-form">
+              <Field label="max file (MB)">
+                <input
+                  type="number"
+                  min={1}
+                  value={limitForm.maxFileSize}
+                  onChange={(e) => setLimitForm({ ...limitForm, maxFileSize: e.target.value })}
+                />
+              </Field>
+              <Field label="per message (1-10)">
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={limitForm.maxPerMessage}
+                  onChange={(e) => setLimitForm({ ...limitForm, maxPerMessage: e.target.value })}
+                />
+              </Field>
+              <Field label="user quota (MB)">
+                <input
+                  type="number"
+                  min={1}
+                  value={limitForm.userQuotaBytes}
+                  onChange={(e) => setLimitForm({ ...limitForm, userQuotaBytes: e.target.value })}
+                />
+              </Field>
+              <Field label="inline text (KB)">
+                <input
+                  type="number"
+                  min={1}
+                  value={limitForm.inlineTextBytes}
+                  onChange={(e) => setLimitForm({ ...limitForm, inlineTextBytes: e.target.value })}
+                />
+              </Field>
+              <button
+                className="btn"
+                onClick={() => {
+                  const parse = (v: string): number | undefined => {
+                    const n = Number(v);
+                    return Number.isFinite(n) && n > 0 ? n : undefined;
+                  };
+                  const next: Record<string, number> = {};
+                  const mb = (v: string): number | undefined => {
+                    const parsed = parse(v);
+                    return parsed === undefined ? undefined : Math.round(parsed * 1024 * 1024);
+                  };
+                  const kb = (v: string): number | undefined => {
+                    const parsed = parse(v);
+                    return parsed === undefined ? undefined : Math.round(parsed * 1024);
+                  };
+                  const f = mb(limitForm.maxFileSize);
+                  const p = parse(limitForm.maxPerMessage);
+                  const q = mb(limitForm.userQuotaBytes);
+                  const i = kb(limitForm.inlineTextBytes);
+                  if (f !== undefined) next.maxFileSize = f;
+                  if (p !== undefined) next.maxPerMessage = p;
+                  if (q !== undefined) next.userQuotaBytes = q;
+                  if (i !== undefined) next.inlineTextBytes = i;
+                  void mutate('Attachment limits', () =>
+                    api('/api/admin/settings', {
+                      method: 'PATCH',
+                      body: JSON.stringify({
+                        attachmentLimits: {
+                          ...(data.attachmentLimits ?? data.effectiveAttachmentLimits ?? {}),
+                          ...next,
+                        },
+                      }),
+                    }),
+                  );
+                }}
+              >
+                Save limits
+              </button>
+            </div>
+            {data.attachmentLimits !== undefined && (
+              <p className="admin-quiet">
+                Overrides are in effect.{' '}
+                <button
+                  className="btn"
+                  onClick={() =>
+                    void mutate('Attachment limits', () =>
+                      api('/api/admin/settings', {
+                        method: 'PATCH',
+                        body: JSON.stringify({ attachmentLimits: undefined }),
+                      }),
+                    )
+                  }
+                >
+                  Reset to server defaults
+                </button>
+              </p>
+            )}
+          </div>
         </>
       )}
     </section>
   );
+}
+
+/** MB/KB display helper for the settings view. */
+function formatLimitBytes(n: number): string {
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(0)} MB`;
+  return `${(n / 1024).toFixed(0)} KB`;
 }
 
 /* ---------- maintenance ---------- */

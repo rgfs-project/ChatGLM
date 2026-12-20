@@ -69,3 +69,78 @@ export async function fetchSession(): Promise<{
   setCsrfToken(body.csrfToken ?? null);
   return body;
 }
+
+/**
+ * Uploads one attachment (Phase 11). Uses XHR for upload progress; the
+ * multipart body limit is the file size cap, enforced server-side while
+ * streaming. The CSRF token rides the same header as every other
+ * state-changing request.
+ */
+export function uploadAttachment(
+  file: File,
+  onProgress?: (fraction: number) => void,
+): {
+  promise: Promise<{
+    id: string;
+    filename: string;
+    mediaType: string;
+    kind: 'image' | 'text';
+    size: number;
+    conversationId: string | null;
+    messageId: string | null;
+    createdAt: string;
+  }>;
+  abort: () => void;
+} {
+  const xhr = new XMLHttpRequest();
+  const promise = new Promise<{
+    id: string;
+    filename: string;
+    mediaType: string;
+    kind: 'image' | 'text';
+    size: number;
+    conversationId: string | null;
+    messageId: string | null;
+    createdAt: string;
+  }>((resolve, reject) => {
+    xhr.open('POST', '/api/attachments');
+    if (csrfToken) xhr.setRequestHeader('X-CSRF-Token', csrfToken);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText));
+        } catch {
+          reject(new ApiError(xhr.status, undefined, 'Upload failed'));
+        }
+        return;
+      }
+      let code: string | undefined;
+      let message = `Upload failed (${xhr.status})`;
+      try {
+        const body = JSON.parse(xhr.responseText) as {
+          error?: { code?: string; message?: string };
+        };
+        code = body?.error?.code;
+        message = body?.error?.message ?? message;
+      } catch {
+        // non-JSON error body
+      }
+      reject(new ApiError(xhr.status, code, message));
+    };
+    xhr.onerror = () => reject(new ApiError(0, undefined, 'Upload failed'));
+    xhr.onabort = () => reject(new ApiError(0, 'ABORTED', 'Upload cancelled'));
+    const form = new FormData();
+    form.append('file', file, file.name);
+    xhr.send(form);
+  });
+  return { promise, abort: () => xhr.abort() };
+}
+
+/** Removes a pending attachment (Phase 11; linked ones belong to their
+ *  conversation and are rejected by the server). */
+export async function deleteAttachment(id: string): Promise<void> {
+  await api<never>(`/api/attachments/${id}`, { method: 'DELETE' });
+}

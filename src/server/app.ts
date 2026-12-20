@@ -19,6 +19,8 @@ import type { ProviderRegistry } from './providers/registry.js';
 import { generationsRouter } from './generations/routes.js';
 import type { GenerationRouteDeps } from './generations/routes.js';
 import type { ConversationStore } from './storage/conversations.js';
+import { attachmentsRouter } from './attachments/routes.js';
+import type { AttachmentStore, AttachmentLimits } from './attachments/store.js';
 import { authRouter } from './auth/routes.js';
 import type { UserStore } from './auth/users.js';
 import type { SessionStore } from './auth/sessions.js';
@@ -55,6 +57,10 @@ export interface CreateAppOptions {
   audit?: AuditLog | null;
   /** Resolves the acting user id (pre-auth fallback; overridden by auth). */
   userId?: (req: Request) => string;
+  /** Phase 11: attachment store + effective limits (both required to
+   *  mount the attachment API). */
+  attachments?: AttachmentStore | null;
+  attachmentLimits?: () => AttachmentLimits;
 }
 
 /**
@@ -118,6 +124,7 @@ export function createApp(options: CreateAppOptions) {
       app.use('/api/providers', authn, providersRouter(registry));
     }
     if (store) {
+      const attachmentStore = options.attachments ?? null;
       app.use(
         '/api/conversations',
         ...guard,
@@ -125,6 +132,24 @@ export function createApp(options: CreateAppOptions) {
           activeGenerationFor: generations
             ? (uid: string, cid: string) => generations.manager.activeFor(uid, cid)
             : undefined,
+          ...(attachmentStore !== null
+            ? {
+                attachments: attachmentStore,
+                onConversationDeleted: (uid: string, cid: string) =>
+                  attachmentStore.removeConversationAttachments(uid, cid).then(() => {}),
+              }
+            : {}),
+        }),
+      );
+    }
+    if (options.attachments && options.attachmentLimits) {
+      app.use(
+        '/api/attachments',
+        ...guard,
+        attachmentsRouter({
+          store: options.attachments,
+          limits: options.attachmentLimits,
+          userId: (req) => req.auth!.userId,
         }),
       );
     }
@@ -132,6 +157,14 @@ export function createApp(options: CreateAppOptions) {
       const genDeps = {
         ...generations,
         userId: (req: Request) => req.auth!.userId,
+        ...(options.attachments && options.attachmentLimits
+          ? {
+              attachments: {
+                store: options.attachments,
+                limits: options.attachmentLimits,
+              },
+            }
+          : {}),
       };
       // Hidden models (Phase 9): a hidden (providerId, modelId) pair fails
       // validation for non-admins — enforced server-side, at generation
@@ -167,6 +200,17 @@ export function createApp(options: CreateAppOptions) {
           audit: options.audit,
           manager: generations.manager,
           logger: logger ?? createLogger('error'),
+          ...(options.attachmentLimits
+            ? {
+                attachmentEnvDefaults: {
+                  maxFileSize: config.ATTACHMENT_MAX_FILE_SIZE,
+                  maxPerMessage: config.ATTACHMENT_MAX_PER_MESSAGE,
+                  userQuotaBytes: config.ATTACHMENT_USER_QUOTA,
+                  inlineTextBytes: config.ATTACHMENT_INLINE_TEXT,
+                  pendingTtlMs: config.ATTACHMENT_PENDING_TTL,
+                },
+              }
+            : {}),
         }),
       );
     }
@@ -177,17 +221,35 @@ export function createApp(options: CreateAppOptions) {
       app.use('/api/providers', providersRouter(registry));
     }
     if (store) {
+      const attachmentStore = options.attachments ?? null;
       app.use(
         '/api/conversations',
         conversationsRouter(store, (req) => userIdFor(req), {
           activeGenerationFor: generations
             ? (uid: string, cid: string) => generations.manager.activeFor(uid, cid)
             : undefined,
+          ...(attachmentStore !== null
+            ? {
+                attachments: attachmentStore,
+                onConversationDeleted: (uid: string, cid: string) =>
+                  attachmentStore.removeConversationAttachments(uid, cid).then(() => {}),
+              }
+            : {}),
         }),
       );
     }
     if (generations) {
       app.use('/api/generations', generationsRouter(generations));
+    }
+    if (options.attachments && options.attachmentLimits) {
+      app.use(
+        '/api/attachments',
+        attachmentsRouter({
+          store: options.attachments,
+          limits: options.attachmentLimits,
+          userId: userIdFor,
+        }),
+      );
     }
   }
 

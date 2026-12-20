@@ -45,6 +45,32 @@ const ConfigSchema = z.object({
     .default('true')
     .transform((v) => v === 'true'),
   PROVIDER_HOST_ALLOWLIST: z.string().optional(),
+  // Phase 11: attachment limits (env defaults; the admin settings file
+  // overrides these once set — same layering as registrationMode).
+  ATTACHMENT_MAX_FILE_SIZE: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(1024 * 1024 * 1024)
+    .default(20 * 1024 * 1024),
+  ATTACHMENT_MAX_PER_MESSAGE: z.coerce.number().int().min(1).max(10).default(4),
+  ATTACHMENT_USER_QUOTA: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .max(1024 * 1024 * 1024 * 32)
+    .default(100 * 1024 * 1024),
+  ATTACHMENT_INLINE_TEXT: z.coerce
+    .number()
+    .int()
+    .min(64)
+    .max(1024 * 1024)
+    .default(20 * 1024),
+  ATTACHMENT_PENDING_TTL: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .default(24 * 3600 * 1000),
 });
 
 export type Config = z.infer<typeof ConfigSchema> & {

@@ -29,7 +29,7 @@ const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EEXIST', 'ENOTEMPTY']);
 const RENAME_ATTEMPTS = 6;
 const RENAME_BACKOFF_MS = 15;
 
-async function renameWithRetry(from: string, to: string): Promise<void> {
+export async function renameWithRetry(from: string, to: string): Promise<void> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < RENAME_ATTEMPTS; attempt++) {
     try {

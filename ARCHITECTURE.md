@@ -88,10 +88,21 @@ variable with safe defaults.
   `--adopt-local-data` (INV-14).
 - Malformed conversations: never repaired or modified; listed `malformed: true`;
   GET/PATCH → `CONVERSATION_MALFORMED`; DELETE allowed (INV-10).
+- Attachments (Phase 11, INV-28): `data/<user-uuid>/attachments/<attachment-uuid>/blob`
+  + `meta.json` (written LAST — a directory without `meta.json` is an incomplete
+  upload, removed at startup). Ids are server-minted; the uploaded filename is
+  display metadata only and never appears in any path. Ownership is enforced by
+  path scoping (cross-user → 404, INV-15).
 - Prompt assembly (`src/server/storage/prompt.ts`): server-side from canonical
   storage only; system first; reasoning never sent back; empty assistant bodies
   skipped; context budget with conservative ≥1 token/3 bytes estimate; oldest
-  non-system whole-message truncation; `CONTEXT_TOO_LARGE` guard.
+  non-system whole-message truncation; `CONTEXT_TOO_LARGE` guard. Phase 11:
+  text attachments inline as filename-labeled fenced blocks (counted against
+  the budget; truncation drops whole messages including attachments); images go
+  as OpenAI-style content parts only when the provider has `vision` (a flat
+  1024-token estimate per image); missing attachments are skipped with a
+  logged warning; images on the newest message of a non-vision model fail with
+  `MODEL_CAPABILITY_UNSUPPORTED` before anything is persisted.
 
 ## Generation Lifecycle
 
@@ -348,6 +359,43 @@ actorId, actorUsername, action, targetKind, targetId, outcome
 secrets, passwords, or message content. Every admin mutation writes
 exactly one entry.
 
+## Attachments (Phase 11)
+
+**Status**: Phase 11.
+
+- **Sniffing (INV-27)** — `src/server/attachments/sniff.ts` decides kind and
+  media type from the bytes: PNG/JPEG/GIF/WebP magic bytes, or strict UTF-8
+  validation for text. SVG and HTML are always rejected; a client claiming an
+  image type that the bytes do not prove fails `UNSUPPORTED_MEDIA_TYPE`. The
+  client `Content-Type` and extension are hints only (text flavor selection).
+- **Upload** — `POST /api/attachments`, multipart, single file, CSRF-protected,
+  with its own body limit (the file-size cap, one byte past it as a hard stop;
+  the store enforces the real cap mid-stream — the first byte over the limit
+  aborts, and nothing survives). SHA-256 is computed while streaming; the blob
+  is atomically renamed into place and `meta.json` is written last. A per-user
+  quota lock makes concurrent uploads account atomically (`QUOTA_EXCEEDED`).
+- **Serving (INV-27)** — `GET /api/attachments/:id/content` streams the bytes
+  with the sniffed `Content-Type`, `X-Content-Type-Options: nosniff`,
+  `Content-Security-Policy: sandbox; default-src 'none'`, `Cache-Control:
+  private`, and `Content-Disposition: inline` only for the four raster types
+  (`attachment` otherwise — bytes are never served as HTML).
+- **Lifecycle (contracts §7)** — upload → **pending** → **linked** when a user
+  message referencing it is persisted (`attachments="uuid,uuid"` on the
+  `cc:user` block; no format change). Linking happens after the durable write;
+  a crash in between is healed by the startup reconciliation, which walks the
+  canonical Markdown and links every referenced pending attachment. Pending
+  attachments past `ATTACHMENT_PENDING_TTL` are garbage-collected. DELETE works
+  only while pending; conversation delete removes Markdown first, then its
+  linked attachments (an orphan is safe and GC-able, a dangling reference is
+  not). A message referencing a missing attachment is **not** malformed: the
+  UI shows a placeholder and prompt assembly skips it with a logged warning.
+- **Limits** — env defaults (`ATTACHMENT_MAX_FILE_SIZE` 20 MB,
+  `ATTACHMENT_MAX_PER_MESSAGE` 4 (≤ 10 by the format),
+  `ATTACHMENT_USER_QUOTA` 100 MB, `ATTACHMENT_INLINE_TEXT` 20 KB,
+  `ATTACHMENT_PENDING_TTL` 24 h) with admin overrides in `_system/settings.json`
+  (`attachmentLimits`, same env-default/file-wins layering as
+  `registrationMode`).
+
 ## Security
 
 **Status**: Basic hardening present (no `x-powered-by`, JSON body limits,
@@ -389,8 +437,8 @@ name the invariant id in their title.
 | INV-24 | Admin auth enforced server-side | 9 | `auth/middleware.ts` requireAdmin (fresh user record per request) mounted before the admin router | `src/server/admin.test.ts` |
 | INV-25 | Secrets are write-only | 9 | `routes/admin.ts` (apiKey replace/clear/keep, never returned), `providers/registry.ts` adminList (hasApiKey only) | `src/server/admin.test.ts` |
 | INV-26 | Always at least one active admin | 9 | `routes/admin.ts` last-admin guard on demote/disable/delete (countActiveAdmins) | `src/server/admin.test.ts` |
-| INV-27 | Attachment bytes never served as executable | 11 | Pending | Pending |
-| INV-28 | Attachment paths never derive from filename | 11 | Pending | Pending |
+| INV-27 | Attachment bytes never served as executable; media type sniffed, not trusted | 11 | `attachments/sniff.ts` (magic bytes / strict UTF-8; SVG+HTML rejected) + `attachments/routes.ts` serving headers (nosniff, `CSP: sandbox; default-src 'none'`, inline only for the four raster types) | `src/server/attachments/sniff.test.ts`, `src/server/attachments/routes.test.ts` |
+| INV-28 | Attachment storage paths never derive from the uploaded filename | 11 | `attachments/store.ts` (server-minted uuid dirs via `storage/paths.ts` with canonical-uuid assertion; filename sanitized, display-only in `meta.json`) | `src/server/attachments/store.test.ts` |
 | INV-29 | Auth endpoints are rate-limited | 4 | `auth/rateLimit.ts` fixed windows wired in `auth/routes.ts` | `src/server/auth.test.ts` |
 | INV-30 | Focus is managed on route/overlay changes | 7 | `client/focus.ts` (FocusManager: focusMain/focusTranscript/focusFirstNav/trapFocus) wired in `client/App.tsx` and `client/Modal.tsx` | `src/client/focus.test.tsx`, `e2e/ui.spec.ts` |
 | INV-32 | No one-or-two-frame flash states on load | 14 | Pending | Pending |

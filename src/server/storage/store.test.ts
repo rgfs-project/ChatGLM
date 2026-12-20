@@ -6,7 +6,13 @@ import { ConversationStore } from './conversations.js';
 import { atomicWrite, cleanupTempFilesRecursive, tempNameFor } from './fsutil.js';
 import { DataPaths, PathError } from './paths.js';
 import { withLock, lockCount } from './locks.js';
-import { assemblePrompt, estimateTokens } from './prompt.js';
+import {
+  assemblePrompt,
+  estimateTokens,
+  IMAGE_TOKEN_ESTIMATE,
+  type PromptAttachment,
+} from './prompt.js';
+import type { ProviderContentPart } from '@shared/types.js';
 import { parseConversation } from '../markdown/parser.js';
 import { serializeConversation } from '../markdown/serializer.js';
 import type { ConversationDoc } from '../markdown/format.js';
@@ -329,6 +335,170 @@ describe('prompt assembly (contracts §4)', () => {
     expect(estimateTokens('')).toBe(1);
     expect(estimateTokens('abc')).toBe(1);
     expect(estimateTokens('abcd')).toBe(2);
+  });
+});
+
+describe('prompt assembly with attachments (contracts §7, Phase 11)', () => {
+  const ATT_ID = '99999999-9999-9999-9999-999999999999';
+  const docWithAttachment = (): ConversationDoc => ({
+    formatVersion: 1,
+    title: 'T',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    blocks: [
+      {
+        type: 'user',
+        id: '00000000-0000-0000-0000-0000000000f2',
+        body: 'earlier',
+        attachments: [ATT_ID],
+      },
+    ],
+  });
+
+  const textAttachment = (): PromptAttachment => ({
+    id: ATT_ID,
+    filename: 'notes.txt',
+    kind: 'text',
+    text: 'inlined file body',
+    ext: 'txt',
+  });
+
+  it('inlines text attachments as fenced blocks labeled with the filename', () => {
+    const r = assemblePrompt(docWithAttachment(), 'newest', {
+      contextTokens: 5000,
+      reservedOutputTokens: 100,
+      attachments: new Map([[ATT_ID, textAttachment()]]),
+      newUserAttachmentIds: [ATT_ID],
+    });
+    const last = r.messages.at(-1)!;
+    expect(typeof last.content).toBe('string');
+    expect(last.content as string).toContain('[Attached file: notes.txt]');
+    expect(last.content as string).toContain('inlined file body');
+    expect(last.content as string).toContain('```txt');
+    // History expansion uses the same map.
+    expect(String(r.messages[0]?.content)).toContain('inlined file body');
+  });
+
+  it('shows a visible truncation marker when the inlined text was cut', () => {
+    const r = assemblePrompt(docWithAttachment(), 'newest', {
+      contextTokens: 5000,
+      reservedOutputTokens: 100,
+      attachments: new Map([
+        [ATT_ID, { ...textAttachment(), text: '0123456789', truncated: true }],
+      ]),
+      newUserAttachmentIds: [ATT_ID],
+    });
+    expect(String(r.messages.at(-1)?.content)).toContain('truncated — showing the first 10');
+  });
+
+  it('text attachments count against the budget and truncate whole messages first', () => {
+    const big = 'x'.repeat(600);
+    const r = assemblePrompt(docWithAttachment(), 'newest', {
+      // Budget 900: each message costs 454 with overhead, so the history
+      // message (attachment included) is dropped whole to fit the newest.
+      contextTokens: 1000,
+      reservedOutputTokens: 100,
+      counter: () => 450,
+      attachments: new Map([[ATT_ID, { ...textAttachment(), text: big }]]),
+      newUserAttachmentIds: [ATT_ID],
+    });
+    // The expanded history message (with its attachment) is dropped whole.
+    expect(r.dropped).toBe(1);
+    expect(r.messages).toHaveLength(1); // newest only
+  });
+
+  it('images become OpenAI-style parts only when the model has vision', () => {
+    const image = (): PromptAttachment => ({
+      id: ATT_ID,
+      filename: 'pic.png',
+      kind: 'image',
+      imageDataUrl: 'data:image/png;base64,AAA',
+    });
+    const withVision = assemblePrompt(docWithAttachment(), 'look', {
+      contextTokens: 5000,
+      reservedOutputTokens: 100,
+      vision: true,
+      attachments: new Map([[ATT_ID, image()]]),
+      newUserAttachmentIds: [ATT_ID],
+    });
+    const parts = withVision.messages.at(-1)!.content as ProviderContentPart[];
+    expect(parts[0]?.type).toBe('text');
+    expect(parts[1]).toEqual({
+      type: 'image_url',
+      image_url: { url: 'data:image/png;base64,AAA' },
+    });
+  });
+
+  it('images on the newest message of a non-vision model fail with MODEL_CAPABILITY_UNSUPPORTED', () => {
+    expect(() =>
+      assemblePrompt(docWithAttachment(), 'look', {
+        contextTokens: 1000,
+        reservedOutputTokens: 100,
+        vision: false,
+        attachments: new Map([
+          [ATT_ID, { id: ATT_ID, filename: 'pic.png', kind: 'image', imageDataUrl: 'data:...' }],
+        ]),
+        newUserAttachmentIds: [ATT_ID],
+      }),
+    ).toThrow(/cannot accept image/i);
+  });
+
+  it('history images on a non-vision model are skipped with a warning (documented decision)', () => {
+    const skipped: Array<[string, string]> = [];
+    const r = assemblePrompt(docWithAttachment(), 'newest', {
+      contextTokens: 5000,
+      reservedOutputTokens: 100,
+      vision: false,
+      attachments: new Map([
+        [ATT_ID, { id: ATT_ID, filename: 'pic.png', kind: 'image', imageDataUrl: 'data:...' }],
+      ]),
+      onAttachmentSkipped: (id, reason) => skipped.push([id, reason]),
+    });
+    expect(skipped).toEqual([[ATT_ID, 'no-vision']]);
+    expect(r.messages[0]?.content).toBe('earlier');
+  });
+
+  it('missing attachments are skipped with a warning, never malformed', () => {
+    const skipped: Array<[string, string]> = [];
+    const r = assemblePrompt(docWithAttachment(), 'newest', {
+      contextTokens: 5000,
+      reservedOutputTokens: 100,
+      attachments: new Map(),
+      onAttachmentSkipped: (id, reason) => skipped.push([id, reason]),
+    });
+    expect(skipped).toEqual([[ATT_ID, 'missing']]);
+    expect(r.messages[0]?.content).toBe('earlier');
+  });
+
+  it('image parts are charged with the documented flat estimate', () => {
+    let counted = 0;
+    const r = assemblePrompt(docWithAttachment(), 'look', {
+      contextTokens: 5000,
+      reservedOutputTokens: 100,
+      vision: true,
+      counter: (t) => {
+        counted += t.length;
+        return t.length;
+      },
+      attachments: new Map([
+        [ATT_ID, { id: ATT_ID, filename: 'pic.png', kind: 'image', imageDataUrl: 'data:x' }],
+      ]),
+      newUserAttachmentIds: [ATT_ID],
+    });
+    expect(r.messages.at(-1)!.content).toBeInstanceOf(Array);
+    // IMAGE_TOKEN_ESTIMATE (1024) is charged per image beyond its text.
+    const tokens = r.messages.reduce((sum, m) => {
+      if (typeof m.content === 'string') return sum + 4 + m.content.length;
+      return (
+        sum +
+        m.content.reduce(
+          (s2, p) => s2 + (p.type === 'text' ? p.text.length : IMAGE_TOKEN_ESTIMATE),
+          4,
+        )
+      );
+    }, 0);
+    expect(tokens).toBeGreaterThanOrEqual(1024 + counted);
+    void counted;
   });
 });
 

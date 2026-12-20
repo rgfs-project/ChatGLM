@@ -21,6 +21,9 @@ export interface ModelSelectorProps {
   onSelect: (s: ModelSelection) => void;
   /** True while the first model list is still loading (Phase 8). */
   pending?: boolean;
+  /** Phase 11: image attachments are staged — groups without the vision
+   *  capability are flagged (the server still rejects the pair). */
+  hasImages?: boolean;
 }
 
 export function ModelSelector({
@@ -28,6 +31,7 @@ export function ModelSelector({
   selection,
   onSelect,
   pending = false,
+  hasImages = false,
 }: ModelSelectorProps): JSX.Element {
   const [open, setOpen] = useState(false);
   const [focusIndex, setFocusIndex] = useState(0);
@@ -137,6 +141,9 @@ export function ModelSelector({
                 {g.stale && <span className="model-status">Stale</span>}
                 {g.status === 'unavailable' && (
                   <span className="model-status unavailable">Unavailable</span>
+                )}
+                {hasImages && g.vision === false && (
+                  <span className="model-status novision">Text only</span>
                 )}
               </div>
               {g.models.map((m) => {

@@ -26,6 +26,11 @@ export const ErrorCode = {
   // Phase 9: admin
   LAST_ADMIN: 'LAST_ADMIN',
   MODEL_HIDDEN: 'MODEL_HIDDEN',
+  // Phase 11: attachments
+  UNSUPPORTED_MEDIA_TYPE: 'UNSUPPORTED_MEDIA_TYPE',
+  QUOTA_EXCEEDED: 'QUOTA_EXCEEDED',
+  ATTACHMENT_LIMIT: 'ATTACHMENT_LIMIT',
+  MODEL_CAPABILITY_UNSUPPORTED: 'MODEL_CAPABILITY_UNSUPPORTED',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
