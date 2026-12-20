@@ -20,10 +20,11 @@ export interface Registered {
 /**
  * Registers a user over the API and returns session context. Pass a fixed
  * username for screenshot tests: the name is painted in the sidebar, so it
- * must be deterministic for visual comparisons.
+ * must be deterministic for visual comparisons. `base` targets a server
+ * other than the shared suite server (restart-isolation test).
  */
-export async function register(page: Page, username?: string): Promise<Registered> {
-  const res = await page.request.post('/api/auth/register', {
+export async function register(page: Page, username?: string, base = ''): Promise<Registered> {
+  const res = await page.request.post(`${base}/api/auth/register`, {
     data: {
       username: username ?? `ui-${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`,
       password: PASSWORD,

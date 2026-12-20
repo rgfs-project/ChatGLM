@@ -11,5 +11,6 @@ export default async function globalTeardown(): Promise<void> {
     timer.unref?.();
   });
   await state.mock.close();
+  await state.failingMock.close();
   await rm(state.dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

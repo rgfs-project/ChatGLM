@@ -9,7 +9,7 @@ import { loadConfig } from './config.js';
 import { createLogger } from './logger.js';
 import { startMockProvider, type MockProvider } from './providers/mock.js';
 import type { ChatProvider, StreamChatOptions } from './providers/types.js';
-import { GenerationManager } from './generations/manager.js';
+import { GenerationManager, type GenerationEvent } from './generations/manager.js';
 import { testProvider, testRegistry, mockProviderConfig } from './testsupport.js';
 import { ConversationStore } from './storage/conversations.js';
 import type { Config } from './config.js';
@@ -306,6 +306,91 @@ describe('generations', () => {
     expect(m.snapshot(id)?.state).toBe('cancelled');
     m.cancel(id);
     expect(m.snapshot(id)?.state).toBe('cancelled');
+  });
+
+  it('INV-05: a late stream observer is not told done before the persist settles', async () => {
+    // finish() marks the state terminal synchronously, but the done EVENT is
+    // emitted only after the canonical persist settles (onTerminal). The SSE
+    // route waits on doneOnce for late observers — this pins that wait to
+    // the real ordering: done arrives strictly after the persist resolves,
+    // never during the window where the durable row is still being written.
+    let releasePersist!: () => void;
+    const persistGate = new Promise<void>((r) => (releasePersist = r));
+    let persistSettled = false;
+    const fake: ChatProvider = {
+      listModels: async () => ['m'],
+      streamChat: async () => {
+        throw new Error('boom');
+      },
+    };
+    const m = new GenerationManager({
+      timeoutMs: 60_000,
+      retentionMs: 60_000,
+      maxGenerations: 10,
+    });
+    const { id } = await m.start({
+      ownerId: USER,
+      model: 'm',
+      provider: fake,
+      messages: [{ role: 'user', content: 'hi' }],
+      onTerminal: async () => {
+        await persistGate;
+        persistSettled = true;
+      },
+    });
+    // Terminal state is marked; the real done event does not exist yet.
+    expect(m.snapshot(id)?.state).toBe('failed');
+    expect(m.doneEventFor(USER, id)).toBeNull();
+
+    // A late observer's wait stays pending while the persist is in flight...
+    let resolved: GenerationEvent | null | undefined;
+    const wait = m.doneOnce(USER, id).then((e) => {
+      resolved = e;
+      return e;
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(resolved).toBeUndefined();
+    expect(persistSettled).toBe(false);
+
+    // ...and resolves with the real done only once the persist settles.
+    releasePersist();
+    const evt = await wait;
+    expect(persistSettled).toBe(true);
+    expect(evt?.event).toBe('done');
+    expect(evt?.data.state).toBe('failed');
+  });
+
+  it('INV-05: hasActiveGeneration is false once the generation is terminal', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const fake: ChatProvider = {
+      listModels: async () => ['m'],
+      streamChat: async (opts: StreamChatOptions) => {
+        opts.onChunk({ content: 'partial ' });
+        await gate;
+        throw new Error('boom');
+      },
+    };
+    const m = new GenerationManager({
+      timeoutMs: 60_000,
+      retentionMs: 60_000,
+      maxGenerations: 10,
+    });
+    const conversationId = 'cccccccc-0000-0000-0000-00000000000c';
+    const { id } = await m.start({
+      ownerId: USER,
+      conversationId,
+      model: 'm',
+      provider: fake,
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    // Streaming: the conversation is locked (INV-13's 409 leans on this).
+    expect(m.hasActiveGeneration(conversationId)).toBe(true);
+    release();
+    const done = await waitForTerminal(m, id);
+    expect(done.state).toBe('failed');
+    // Terminal: the route lock is gone — a second send may start.
+    expect(m.hasActiveGeneration(conversationId)).toBe(false);
   });
 
   it('INV-05: provider failure and invalid chunks map to failed with a safe message', async () => {

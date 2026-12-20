@@ -18,6 +18,8 @@ export const STATE_KEY = '__chatglm_e2e_state__';
 export interface E2EState {
   server: ChildProcess;
   mock: MockProvider;
+  /** Phase 13: a provider that always fails completions (provider-failure e2e). */
+  failingMock: MockProvider;
   dataDir: string;
   baseUrl: string;
 }
@@ -86,6 +88,15 @@ export default async function globalSetup(): Promise<void> {
     models: ['mock-model-a', 'mock-model-b'],
     script: E2E_SCRIPT,
   });
+  // Phase 13: a deterministic always-failing provider (registered as
+  // 'broken' in providers.json below).
+  const failingMock = await startMockProvider({
+    models: ['fail-model'],
+    onRequest: (_req, res) => {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'provider exploded' } }));
+    },
+  });
   // Pre-write providers.json so the Phase 11 e2e provider is vision-capable
   // (the registry bootstraps only when the file is missing). The mock
   // accepts any OpenAI-shaped image content parts and ignores them.
@@ -101,6 +112,12 @@ export default async function globalSetup(): Promise<void> {
             kind: 'openai-compatible',
             baseUrl: mock.baseUrl,
             capabilities: { vision: true },
+          },
+          {
+            id: 'broken',
+            name: 'Broken provider',
+            kind: 'openai-compatible',
+            baseUrl: failingMock.baseUrl,
           },
         ],
       },
@@ -149,6 +166,7 @@ export default async function globalSetup(): Promise<void> {
   const state: E2EState = {
     server,
     mock,
+    failingMock,
     dataDir,
     baseUrl,
   };

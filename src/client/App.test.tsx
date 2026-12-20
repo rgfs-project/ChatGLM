@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from './App';
 
 afterEach(() => {
@@ -53,6 +53,39 @@ describe('App auth gate', () => {
       expect(screen.getByLabelText(/username/i)).toBeTruthy();
       expect(screen.getByLabelText(/password/i)).toBeTruthy();
       expect(screen.getByRole('button', { name: /log in/i })).toBeTruthy();
+    });
+  });
+
+  it('sidebar expand moves focus to the first nav row (INV-30)', async () => {
+    mockFetch(async (input) => {
+      const url = String(input);
+      if (url === '/api/auth/session') return json(AUTHED_SESSION);
+      if (url === '/api/models') return json({ groups: [] });
+      if (url === '/api/conversations')
+        return json({
+          conversations: [
+            {
+              id: 'c1',
+              title: 'First chat',
+              createdAt: '2026-01-01T00:00:00Z',
+              updatedAt: '2026-01-01T00:00:00Z',
+              messageCount: 3,
+              malformed: false,
+            },
+          ],
+        });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('alice')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+    await waitFor(() => {
+      // The expand handler focuses the first nav row (the App wiring for
+      // focusFirstNav — INV-30).
+      expect(document.activeElement?.hasAttribute('data-focus-nav')).toBe(true);
     });
   });
 

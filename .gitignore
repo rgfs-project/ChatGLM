@@ -22,6 +22,9 @@ coverage/
 .playwright/
 test-results/
 
+# Reference material (user attachments, not project code)
+.ref/
+
 # Temporary files
 *.tmp
 *.temp

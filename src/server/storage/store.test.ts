@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile, readdir, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { ConversationStore } from './conversations.js';
 import { atomicWrite, cleanupTempFilesRecursive, tempNameFor } from './fsutil.js';
 import { DataPaths, PathError } from './paths.js';
@@ -90,6 +90,30 @@ describe('INV-12: path traversal and containment', () => {
     const paths = new DataPaths(root);
     expect(() => paths.systemPath('../outside')).toThrow(PathError);
     expect(() => paths.systemPath('a/b')).toThrow(PathError);
+  });
+
+  it('a traversal that truly escapes DATA_DIR throws (INV-12)', () => {
+    const paths = new DataPaths(root);
+    // The shallow traversals resolve back INSIDE (containment holds by
+    // arithmetic) — the escape needs depth beyond the user dir.
+    expect(() => paths.chatPath(USER, '../evil')).toThrow(PathError);
+    expect(() => paths.chatPath(USER, '../../../evil')).toThrow(PathError);
+    expect(() => paths.systemPath('../../outside')).toThrow(PathError);
+    expect(() => paths.attachmentDir(USER, '../../../../../evil')).toThrow(PathError);
+    // Canonical segments always resolve inside; the belt is not a no-op.
+    const inside = resolve(paths.chatPath(USER, 'cccccccc-4444-4ccc-8ccc-cccccccc0001'));
+    expect(inside.startsWith(resolve(root))).toBe(true);
+  });
+
+  it('the containment belt is the case-safety net (INV-12)', () => {
+    const paths = new DataPaths(root);
+    // Windows is case-insensitive but case-preserving: an absolute path
+    // whose drive differs only in case contains no '..' and resolves to
+    // neither the parent dir — the '..' check passes, the belt rejects it.
+    const lower = resolve(root, 'evil').replace(/^C:/, 'c:');
+    expect(() =>
+      (paths as unknown as { inside: (...s: string[]) => string }).inside(lower),
+    ).toThrow(PathError);
   });
 
   it('conversations never read or write outside the user dir', async () => {
@@ -212,7 +236,7 @@ describe('INV-13 and generation integration', () => {
   it('appendAssistantMessage writes reasoning + assistant exactly once with status', async () => {
     const c = await store.create(USER);
     await store.appendUserMessage(USER, c.id, {
-      id: 'cccccccc-0000-0000-0000-000000000001',
+      id: 'cccccccc-4444-4ccc-8ccc-cccccccc0001',
       content: 'hi',
     });
     const wrote = await store.appendAssistantMessage(USER, c.id, {

@@ -302,6 +302,48 @@ describe('request lifecycle (INV-23)', () => {
     expect(screen.getByText('from B')).toBeTruthy();
   });
 
+  it('a stale same-path response resolving last never overwrites the reload (INV-23)', async () => {
+    const server = new MockServer();
+    server.on('GET /api/auth/session', async () => json(AUTHED_SESSION));
+    server.on('GET /api/models', async () => json(MODELS));
+    server.on('PATCH /api/conversations/c1', async () => json({ id: 'c1', title: 'x' }));
+    // The mount fetch resolves on the standard route; the deferral swaps in
+    // AFTER the row paints, gating the renames' reloads. Two renames: the
+    // first reload is gated by hand, the second resolves fast. The gated
+    // gen-2 resolves LAST with the stale title; its write must be rejected
+    // (INV-23).
+    server.on('GET /api/conversations', async () =>
+      json({ conversations: [convo('c1', 'Test chat')] }),
+    );
+    globalThis.fetch = server.fetch;
+
+    render(<App />);
+    const row = await screen.findByRole('button', { name: /test chat/i });
+    const firstReload = server.defer('GET /api/conversations');
+    fireEvent.pointerEnter(row);
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Slow rename' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    // Rename again immediately: its reload (gen 3) swaps the route's deferred.
+    const row2 = screen.getByRole('button', { name: /test chat/i });
+    fireEvent.pointerEnter(row2);
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Fast rename' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const secondReload = server.defer('GET /api/conversations');
+    secondReload.resolve(json({ conversations: [convo('c1', 'Fast rename')] }));
+    await waitFor(() => {
+      expect(screen.getByText('Fast rename')).toBeTruthy();
+    });
+    // The gated gen-2 resolves LAST with the stale title — never wins.
+    fireEvent.pointerLeave(row2);
+    fireEvent.blur(row2);
+    firstReload.resolve(json({ conversations: [convo('c1', 'Slow rename')] }));
+    await new Promise((r) => setTimeout(r, 80));
+    expect(screen.queryByText('Slow rename')).toBeNull();
+    expect(screen.getByText('Fast rename')).toBeTruthy();
+  });
+
   it('rapid conversation switching paints only the last target', async () => {
     const server = new MockServer();
     server.on('GET /api/auth/session', async () => json(AUTHED_SESSION));

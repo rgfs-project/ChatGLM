@@ -468,6 +468,60 @@ name the invariant id in their title.
 | INV-36 | Touch targets are at least 44×44 CSS px below the breakpoint | 10 | Responsive block in `client/styles.css` (controls-only rule; checkbox/radio labels carry the hit area) | `e2e/mobile.spec.ts` (automated control-size check) |
 | INV-37 | One writer at a time per user index | 10 | `server/storage/conversations.ts` (rebuildIndexIfStale/rebuildIndexForUser under the index lock; mid-rebuild ENOENT skips) + `server/storage/fsutil.ts` (Windows rename retry) — found from intermittent 500s in e2e | `src/server/storage/store.test.ts`, full e2e suite |
 
+## Testing & Reliability (Phase 13)
+
+### Invariant mutation audit
+
+Every invariant in the register was mutation-checked: the enforcement was
+surgically broken, the mapped test files were run, and the mutation was
+recorded as *caught* when the tests failed (`.Phases/audit-inv.py`,
+`.Phases/phase-13-audit.json`). **26/30 caught.** The four survivors carry
+documented exceptions, none a coverage gap:
+
+- **INV-10** — equivalent mutant: the mutation adds a duplicate
+  `updatedAt` bump to `rename()`; the store already sets it (contracts line 95).
+- **INV-12** — redundant layer: `relPath` returns `'..'` for every
+  non-descendant target, so the `'..'`-check alone rejects all outside paths;
+  the containment belt is unreachable defense-in-depth (kept).
+- **INV-23** — redundant layer: the superseded-write guard is backed by the
+  abort-on-supersede transport, which rejects the stale response first.
+- **INV-27** — redundant layer: the magic-byte/strict-UTF-8 sniff rejects SVG
+  regardless of the mime map.
+
+Coverage added from the survivors: INV-05 (active-generation gate), INV-12
+(deep traversal + containment belt probe), INV-23 (stale same-path reload
+never overwrites), INV-30 (sidebar expand focuses the first nav row).
+
+### Synthetic-done ordering (INV-07)
+
+`finish()` marks the generation terminal synchronously while the durable
+append settles asynchronously. A late SSE connect reads the snapshot +
+synthetic done **after** the row persists: `GenerationRecord.doneWaiters` +
+`doneOnce(ownerId, id)` resolve with the real done (null on evict),
+`emitDone` releases the waiters after the ring push, and the route's terminal
+fast-path awaits `Promise.race([doneOnce, 5s timer])`.
+
+### Durable writes under Defender (INV-08, INV-37)
+
+`atomicWrite`'s flat rename retry lost a 6×15 ms race with Defender's
+first-scan hold — the temp file was left behind and the user message was lost.
+The retry now grows to ~4 s (`RENAME_BACKOFF_MS`) and removes the temp file on
+a definitive failure.
+
+### Clean-checkout proof
+
+`scripts/clean-checkout.mjs` (CI job `clean-checkout`): from a fresh clone —
+`npm ci` → `.env` from `.env.example` → `build` → admin via the CLI →
+server on the mock provider → register → login → conversation → streamed reply
+→ reload → reply durable → `data/` wiped → restart → fresh registration,
+zero conversations. Boot retries absorb Defender's first scan of fresh native
+bindings.
+
+### Flaky-test policy
+
+Flaky tests are defects: no retries, no sleeps, no inflated timeouts. The full
+e2e suite ran 10 consecutive times, all green.
+
 ## Phase Reports
 
 Phase reports are delivered at the end of each phase per contracts §10 and

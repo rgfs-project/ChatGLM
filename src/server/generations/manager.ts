@@ -85,6 +85,8 @@ interface GenerationRecord {
   cancelRequested: boolean;
   timedOut: boolean;
   observers: Set<(e: GenerationEvent) => void>;
+  /** Deferred resolvers waiting for the real done event (persist ordering). */
+  doneWaiters: Array<(e: GenerationEvent | null) => void>;
   onTerminal?: StartOptions['onTerminal'];
 }
 
@@ -185,6 +187,7 @@ export class GenerationManager {
       cancelRequested: false,
       timedOut: false,
       observers: new Set(),
+      doneWaiters: [],
       onTerminal: opts.onTerminal,
     };
     this.generations.set(gen.id, gen);
@@ -303,6 +306,23 @@ export class GenerationManager {
     return null;
   }
 
+  /**
+   * Resolves with the generation's REAL done event once it exists. The done
+   * event is emitted only after the canonical persist settles (finish), so
+   * awaiting this keeps a late stream observer ordered behind the durable
+   * write. Resolves null when the generation is unknown (or evicted while
+   * waiting) — callers decide the fallback.
+   */
+  doneOnce(ownerId: string, id: string): Promise<GenerationEvent | null> {
+    const existing = this.doneEventFor(ownerId, id);
+    if (existing) return Promise.resolve(existing);
+    const gen = this.generations.get(id);
+    if (!gen || gen.ownerId !== ownerId) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      gen.doneWaiters.push(resolve);
+    });
+  }
+
   /** The latest emitted event id (for synthesizing a well-ordered done). */
   seqFor(ownerId: string, id: string): number | null {
     const gen = this.generations.get(id);
@@ -348,6 +368,7 @@ export class GenerationManager {
       ) {
         this.generations.delete(id);
         this.releaseConversation(gen);
+        for (const w of gen.doneWaiters.splice(0)) w(null);
         this.opts.onEvict?.(id);
         evicted++;
       }
@@ -475,7 +496,11 @@ export class GenerationManager {
       state: gen.state,
       ...(gen.error !== undefined ? { error: gen.error } : {}),
     };
-    const emitDone = () => this.emit(gen, 'done', doneData);
+    const emitDone = () => {
+      this.emit(gen, 'done', doneData);
+      const evt = gen.ring.find((e) => e.event === 'done') ?? null;
+      for (const w of gen.doneWaiters.splice(0)) w(evt);
+    };
     if (gen.onTerminal) {
       const result: TerminalResult = {
         state,

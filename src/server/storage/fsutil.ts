@@ -23,15 +23,17 @@ export function isTempName(name: string): boolean {
 }
 
 /** Transient Windows rename failures (an external handle — indexer,
- *  antivirus — briefly holds the target): retried with a short backoff.
+ *  antivirus — briefly holds the target): retried with a growing backoff.
+ *  Defender-style holds routinely outlast a flat 15 ms schedule, which
+ *  surfaced as lost appends under e2e load; the growing schedule spans
+ *  ~4 s total, well past a scanner hold, without pacing normal writes.
  *  Anything still failing after that is a real error. */
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EEXIST', 'ENOTEMPTY']);
-const RENAME_ATTEMPTS = 6;
-const RENAME_BACKOFF_MS = 15;
+const RENAME_BACKOFF_MS = [15, 30, 60, 120, 250, 500, 1000, 1000, 1000];
 
 export async function renameWithRetry(from: string, to: string): Promise<void> {
   let lastErr: unknown;
-  for (let attempt = 0; attempt < RENAME_ATTEMPTS; attempt++) {
+  for (let attempt = 0; attempt <= RENAME_BACKOFF_MS.length; attempt++) {
     try {
       await rename(from, to);
       return;
@@ -39,7 +41,9 @@ export async function renameWithRetry(from: string, to: string): Promise<void> {
       lastErr = err;
       const code = (err as { code?: string }).code;
       if (!code || !RENAME_RETRY_CODES.has(code)) throw err;
-      await new Promise((r) => setTimeout(r, RENAME_BACKOFF_MS));
+      if (attempt < RENAME_BACKOFF_MS.length) {
+        await new Promise((r) => setTimeout(r, RENAME_BACKOFF_MS[attempt]));
+      }
     }
   }
   throw lastErr;
@@ -56,7 +60,15 @@ export async function atomicWrite(absPath: string, data: string): Promise<void> 
   } finally {
     await fh.close();
   }
-  await renameWithRetry(tmpPath, absPath);
+  try {
+    await renameWithRetry(tmpPath, absPath);
+  } catch (err) {
+    // Definitive failure: the write is abandoned by the caller, so the
+    // temp must not linger holding NEWER content than the target (startup
+    // cleanup only removes temps from previous process runs).
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
   if (platform() !== 'win32') {
     try {
       const dh = await open(dir, 'r');

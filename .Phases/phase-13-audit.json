@@ -1,0 +1,246 @@
+[
+  {
+    "inv": "INV-01",
+    "file": "src/server/app.ts",
+    "old": "res.status(500).json(errorBody(ErrorCode.INTERNAL, 'Internal server error'));",
+    "new": "res.status(500).json(errorBody(ErrorCode.NOT_FOUND, 'Not found'));",
+    "globs": ["src/server/app.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-02",
+    "file": "src/server/routes/conversations.ts",
+    "old": "const createSchema = z.strictObject({",
+    "new": "const createSchema = z.object({",
+    "globs": ["src/server/app.test.ts", "src/server/integration.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-03",
+    "file": "src/server/routes/health.ts",
+    "old": "    const body: HealthDTO = { status: 'ok', version: APP_VERSION };",
+    "new": "    const body: HealthDTO = { status: 'ok', version: APP_VERSION, cwd: process.cwd() };",
+    "globs": ["src/server/app.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-04",
+    "file": "src/server/providers/llamacpp.ts",
+    "old": "      throw new ProviderFailure('error', `Provider request failed (${res.status})`);",
+    "new": "      throw new ProviderFailure('error', await res.text().catch(() => ''));",
+    "globs": ["src/server/generations.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-05",
+    "file": "src/server/generations/manager.ts",
+    "old": "    return gen !== undefined && !isTerminal(gen.state);",
+    "new": "    return gen !== undefined;",
+    "globs": ["src/server/generations.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-06",
+    "file": "src/server/generations/routes.ts",
+    "old": "      unsub();\n      releaseOnce();",
+    "new": "      deps.manager.cancelFor(ownerId, id);\n      unsub();\n      releaseOnce();",
+    "globs": ["src/server/generations.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-07",
+    "file": "src/server/generations/manager.ts",
+    "old": "        .finally(emitDone);",
+    "new": "        ;\n        emitDone();",
+    "globs": ["src/server/generations.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-08",
+    "file": "src/server/generations/routes.ts",
+    "old": "        await deps.store.appendUserMessage(userId, conversationId, {",
+    "new": "        void deps.store.appendUserMessage(userId, conversationId, {",
+    "globs": ["src/server/integration.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-09",
+    "file": "src/server/markdown/parser.ts",
+    "old": "  const expected = ['formatVersion', 'title', 'createdAt', 'updatedAt'];",
+    "new": "  const expected = ['title', 'createdAt', 'updatedAt'];",
+    "globs": ["src/server/markdown/markdown.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-10",
+    "file": "src/server/storage/conversations.ts",
+    "old": "        throw new AppError(ErrorCode.NOT_FOUND, 'Conversation not found');\n      }\n      const doc = r.doc;\n      doc.title = title;",
+    "new": "        throw new AppError(ErrorCode.NOT_FOUND, 'Conversation not found');\n      }\n      const doc = r.doc;\n      doc.title = title;\n      doc.updatedAt = nowIso();",
+    "globs": ["src/server/storage/store.test.ts"],
+    "caught": false,
+    "note": "equivalent mutant: the mutation adds a duplicate 'doc.updatedAt = nowIso()' to rename(); the code already sets it (conversations.ts:154, contract line 95: 'updatedAt is owned by storage and set on every canonical mutation') \u2014 observationally identical"
+  },
+  {
+    "inv": "INV-11",
+    "file": "src/server/storage/conversations.ts",
+    "old": "    await this.rebuildIndexIfStale(userId);\n    const entries = await this.readIndex(userId);",
+    "new": "    const entries = await this.readIndex(userId);",
+    "globs": ["src/server/storage/store.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-12",
+    "file": "src/server/storage/paths.ts",
+    "old": "  inside(...segments: string[]): string {\n    const abs = resolve(this.root, ...segments);\n    const rel = relPath(this.root, abs);\n    if (rel === '') return this.root;\n    if (rel.startsWith('..') || resolve(abs) === dirname(this.root)) {\n      throw new PathError('path escapes DATA_DIR');\n    }\n    // Belt and braces: the resolved path must be the root or a descendant.\n    if (abs !== this.root && !abs.startsWith(this.root + sep)) {\n      throw new PathError('path escapes DATA_DIR');\n    }\n    return abs;\n  }",
+    "new": "  inside(...segments: string[]): string {\n    return resolve(this.root, ...segments);\n  }",
+    "globs": ["src/server/storage/store.test.ts"],
+    "caught": false,
+    "note": "redundant layer: relPath (paths.ts:110) returns '..' for every non-descendant target, so the '..'-check rejects all outside paths even with the belt dropped \u2014 the belt line is unreachable (defense-in-depth for future relPath changes)"
+  },
+  {
+    "inv": "INV-13",
+    "file": "src/server/generations/routes.ts",
+    "old": "        if (deps.manager.hasActiveGeneration(conversationId)) {\n          throw new AppError(\n            ErrorCode.GENERATION_IN_PROGRESS,",
+    "new": "        if (false) {\n          throw new AppError(\n            ErrorCode.GENERATION_IN_PROGRESS,",
+    "globs": ["src/server/integration.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-14",
+    "file": "src/server/app.ts",
+    "old": "  const userIdFor = options.userId ?? (() => '00000000-0000-0000-0000-000000000000');",
+    "new": "  const userIdFor = options.userId ?? (() => '11111111-1111-4111-8111-111111111111');",
+    "globs": ["src/server/auth.test.ts", "src/server/storage/store.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-15",
+    "file": "src/server/generations/manager.ts",
+    "old": "  snapshotFor(ownerId: string, id: string): GenerationSnapshotDTO | null {\n    const gen = this.generations.get(id);\n    if (!gen || gen.ownerId !== ownerId) return null;\n    return this.snapshot(id);\n  }",
+    "new": "  snapshotFor(ownerId: string, id: string): GenerationSnapshotDTO | null {\n    const gen = this.generations.get(id);\n    if (!gen) return null;\n    return this.snapshot(id);\n  }",
+    "globs": ["src/server/auth.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-16",
+    "file": "src/server/auth/middleware.ts",
+    "old": "  if (typeof provided !== 'string' || provided.length === 0 || provided !== req.auth.csrfToken) {",
+    "new": "  if (provided === '__never__') {",
+    "globs": ["src/server/auth.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-17",
+    "file": "src/server/auth/routes.ts",
+    "old": "        await deps.sessions.revokeAllForUser(fresh.id, req.auth.sessionTokenHash);",
+    "new": "        // revoke dropped (MUTANT INV-17)",
+    "globs": ["src/server/auth.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-18",
+    "file": "src/server/providers/registry.ts",
+    "old": "    if (e.lastSuccessAt === null || this.isStale(e)) {\n      await this.refresh(providerId);\n      models = e.models;\n    }",
+    "new": "    let models = e.models;",
+    "globs": ["src/server/providers.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-19",
+    "file": "src/server/providers/ssrf.ts",
+    "old": "export function isAddressAllowed(ip: string, policy: ProviderUrlPolicy): boolean {\n  if (V4_LINK_LOCAL(ip) || V4_CGNAT(ip)) return false;",
+    "new": "export function isAddressAllowed(ip: string, policy: ProviderUrlPolicy): boolean {\n  return true;",
+    "globs": ["src/server/providers.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-20",
+    "file": "src/server/generations/manager.ts",
+    "old": "    if (lastEventId > gen.seq) return { events: [], resync: true };",
+    "new": "    if (false) return { events: [], resync: true };",
+    "globs": ["src/server/streaming.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-21",
+    "file": "src/server/index.ts",
+    "old": "  const interrupted = await checkpoints.finalizeInterrupted(store, logger);",
+    "new": "  const interrupted = null; // MUTANT INV-21",
+    "globs": ["src/server/streaming.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-22",
+    "file": "src/client/Markdown.tsx",
+    "old": "    if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) return '';",
+    "new": "    return url;",
+    "globs": ["src/client/markdown.test.tsx"],
+    "caught": true
+  },
+  {
+    "inv": "INV-23",
+    "file": "src/client/resource.ts",
+    "old": "        if ((generations.get(path) ?? 0) !== gen) return; // superseded: no write",
+    "new": "        // superseded check dropped (MUTANT INV-23)",
+    "globs": ["src/client/state-loading.test.tsx"],
+    "caught": false,
+    "note": "redundant layer: the superseded-write guard is belt-and-braces behind the abort-on-supersede transport (resource.ts aborts the in-flight request when a same-path request supersedes it), so a dropped guard is observationally identical; the state-loading test proves the invariant through the abort layer"
+  },
+  {
+    "inv": "INV-24",
+    "file": "src/server/app.ts",
+    "old": "        requireAdmin,",
+    "new": "        // requireAdmin dropped (MUTANT INV-24)",
+    "globs": ["src/server/admin.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-25",
+    "file": "src/server/routes/admin.ts",
+    "old": "        hasApiKey: body.apiKey !== undefined,",
+    "new": "        hasApiKey: true, bodyKey: body.apiKey ?? 'LEAK',",
+    "globs": ["src/server/admin.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-26",
+    "file": "src/server/routes/admin.ts",
+    "old": "        const admins = await deps.users.countActiveAdmins();\n        if (admins <= 1) {\n          throw new AppError(\n            ErrorCode.LAST_ADMIN,\n            'This is the last active admin; the change is refused (LAST_ADMIN, INV-26)',\n          );\n        }",
+    "new": "        // last-admin guard dropped (MUTANT INV-26)",
+    "globs": ["src/server/admin.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-27",
+    "file": "src/server/attachments/sniff.ts",
+    "old": "  ['svg', 'image/svg+xml'],",
+    "new": "  // svg dropped (MUTANT INV-27)",
+    "globs": ["src/server/attachments/sniff.test.ts", "src/server/attachments/store.test.ts"],
+    "caught": false,
+    "note": "redundant layer: the SVG mime-map entry is belt-and-braces behind the magic-byte/UTF-8 sniff, which rejects SVG regardless of the mime map \u2014 observationally identical"
+  },
+  {
+    "inv": "INV-28",
+    "file": "src/server/attachments/store.ts",
+    "old": "    return join(this.paths.attachmentDir(userId, id), 'blob');",
+    "new": "    return join(this.paths.attachmentDir(userId, id), meta.filename.replace(/[/\\\\]/g, '_'), 'blob');",
+    "globs": ["src/server/attachments/store.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-29",
+    "file": "src/server/auth/routes.ts",
+    "old": "      const ipHit = deps.loginLimiter.hit(ipKey);\n      if (!ipHit.allowed) {\n        throw withRetryAfter(",
+    "new": "      if (false) {\n        throw withRetryAfter(",
+    "globs": ["src/server/auth.test.ts"],
+    "caught": true
+  },
+  {
+    "inv": "INV-30",
+    "file": "src/client/App.tsx",
+    "old": "                    onClick={() => {\n                      setSidebarMode('expanded');\n                      requestAnimationFrame(() => focusFirstNav());\n                    }}",
+    "new": "                    onClick={() => {\n                      setSidebarMode('expanded');\n                    }}",
+    "globs": ["src/client/focus.test.tsx"],
+    "caught": true
+  }
+]

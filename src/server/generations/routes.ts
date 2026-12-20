@@ -280,7 +280,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
     }
   });
 
-  router.get('/:id/stream', (req: Request, res: Response) => {
+  router.get('/:id/stream', async (req: Request, res: Response) => {
     const parsed = idParam.safeParse(req.params ?? {});
     if (!parsed.success) {
       res
@@ -398,16 +398,29 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
     if (isTerminal(snap.state)) {
       // Terminal generation: the replay may already have delivered done
       // (replayedDone) — never send it twice. A fresh connection always
-      // gets one.
+      // gets one. The REAL done is emitted only after the canonical persist
+      // settles (manager.finish), so wait for it: a synthesized done here
+      // would tell the client the reply is final while the assistant row
+      // is still being written, and the client's one reload would paint a
+      // conversation without the terminal message (observed as a flaky
+      // missing failure chip). Bounded fallback keeps a defective persist
+      // from hanging the stream forever.
       if (!replayedDone) {
-        const doneEvt = deps.manager.doneEventFor(ownerId, id);
+        const doneEvt = await Promise.race([
+          deps.manager.doneOnce(ownerId, id),
+          new Promise<null>((resolve) => {
+            const t = setTimeout(() => resolve(null), 5_000);
+            t.unref?.();
+          }),
+        ]);
+        // The observer may have disconnected during the wait; never write
+        // to an ended response (an async throw here would be unhandled).
+        if (res.writableEnded || res.destroyed) return;
         if (doneEvt) {
           sse(res, doneEvt.seq, 'done', doneEvt.data);
         } else {
-          // The done event is settling behind the terminal state (the
-          // canonical write settles first): synthesize one with the
-          // current monotonic id so a client's Last-Event-ID never goes
-          // backward.
+          // Persist never settled: synthesize one with the current
+          // monotonic id so a client's Last-Event-ID never goes backward.
           const seq = deps.manager.seqFor(ownerId, id) ?? 1;
           sse(res, seq, 'done', {
             state: snap.state,
