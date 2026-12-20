@@ -349,3 +349,72 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- Phase 6: streaming affordances ---------- */
+
+/* Streaming cursor: a quiet blink while text arrives. */
+.cursor {
+  display: inline-block;
+  width: 8px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: currentcolor;
+  animation: cursor-blink 1s steps(1) infinite;
+}
+
+@keyframes cursor-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+
+/* Thinking shimmer: shows activity while reasoning streams. */
+.reasoning.shimmer > summary {
+  background: linear-gradient(90deg, #9a9a9a 25%, #c9c9c9 50%, #9a9a9a 75%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 1.6s linear infinite;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/*
+ * Reduced motion (WCAG 2.2.2, INV-31): every non-essential animation fully
+ * stops. The shimmer falls back to static grey text, the cursor is hidden,
+ * and streaming auto-scroll is disabled (handled in App.tsx via
+ * matchMedia) so the user keeps control of their scroll position.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .cursor {
+    display: none;
+  }
+
+  .reasoning.shimmer > summary,
+  .reasoning.shimmer > summary * {
+    animation: none !important;
+    background: none !important;
+    -webkit-background-clip: initial !important;
+    background-clip: initial !important;
+    color: #6b6b6b !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+}

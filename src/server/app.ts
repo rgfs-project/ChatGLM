@@ -4,6 +4,9 @@ import express, {
   type RequestHandler,
   type Response,
 } from 'express';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ErrorCode } from '@shared/errors.js';
 import type { Config } from './config.js';
 import { AppError } from './errors.js';
@@ -96,7 +99,11 @@ export function createApp(options: CreateAppOptions) {
       app.use(
         '/api/conversations',
         ...guard,
-        conversationsRouter(store, (req) => req.auth!.userId),
+        conversationsRouter(store, (req) => req.auth!.userId, {
+          activeGenerationFor: generations
+            ? (uid: string, cid: string) => generations.manager.activeFor(uid, cid)
+            : undefined,
+        }),
       );
     }
     if (generations) {
@@ -115,12 +122,30 @@ export function createApp(options: CreateAppOptions) {
     if (store) {
       app.use(
         '/api/conversations',
-        conversationsRouter(store, (req) => userIdFor(req)),
+        conversationsRouter(store, (req) => userIdFor(req), {
+          activeGenerationFor: generations
+            ? (uid: string, cid: string) => generations.manager.activeFor(uid, cid)
+            : undefined,
+        }),
       );
     }
     if (generations) {
       app.use('/api/generations', generationsRouter(generations));
     }
+  }
+
+  // ---- Static client (production): dist/client, with an SPA fallback so
+  // deep links reload the app. API routes are never caught by the fallback.
+  const clientDir = join(fileURLToPath(new URL('.', import.meta.url)), '..', 'client');
+  if (existsSync(join(clientDir, 'index.html'))) {
+    app.use(express.static(clientDir, { index: 'index.html', maxAge: '1h' }));
+    app.use((req: Request, res: Response, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      res.sendFile(join(clientDir, 'index.html'));
+    });
   }
 
   // Unknown route → canonical 404 (never a stack-bearing Express default).

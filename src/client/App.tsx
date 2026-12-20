@@ -43,6 +43,18 @@ export function App() {
   const [live, setLive] = useState<LiveGeneration | null>(null);
   const [error, setError] = useState('');
   const esRef = useRef<EventSource | null>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
+
+  // Polite auto-scroll during streaming: only when the user is already near
+  // the bottom, and fully disabled under prefers-reduced-motion so the user
+  // keeps control of their scroll position (INV-31).
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const el = transcriptRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (nearBottom) el.scrollTop = el.scrollHeight;
+  }, [live?.content, live?.reasoning, messages.length]);
 
   const refreshConversations = () => {
     api<{ conversations: ConversationSummaryDTO[] }>('/api/conversations')
@@ -99,15 +111,94 @@ export function App() {
       throw err;
     });
 
+  /**
+   * Phase 6: observes a generation stream. Reconnects are the browser's
+   * job: EventSource re-sends Last-Event-ID and the server replays or
+   * resyncs (INV-20) — the client never deduplicates to compensate.
+   * `snapshot`/`resync` both carry the full state, reconciled by
+   * assistantMessageId.
+   */
+  const observe = (generationId: string) => {
+    esRef.current?.close();
+    setLive({ id: generationId, state: 'pending', content: '', reasoning: '' });
+    const es = new EventSource(`/api/generations/${generationId}/stream`);
+    esRef.current = es;
+    const replace = (snap: {
+      state: GenerationState;
+      content: string;
+      reasoning: string;
+      error?: string;
+    }) => {
+      setLive((prev) => {
+        if (prev && prev.id !== generationId) return prev;
+        return { id: generationId, ...snap };
+      });
+    };
+    es.addEventListener('snapshot', (e) => {
+      replace(JSON.parse((e as MessageEvent).data) as Parameters<typeof replace>[0]);
+    });
+    es.addEventListener('resync', (e) => {
+      // Full snapshot: replace the accumulated state, never merge.
+      replace(JSON.parse((e as MessageEvent).data) as Parameters<typeof replace>[0]);
+    });
+    es.addEventListener('delta', (e) => {
+      const d = JSON.parse((e as MessageEvent).data) as { content?: string; reasoning?: string };
+      setLive((prev) =>
+        prev && prev.id === generationId
+          ? {
+              ...prev,
+              content: prev.content + (d.content ?? ''),
+              reasoning: prev.reasoning + (d.reasoning ?? ''),
+            }
+          : prev,
+      );
+    });
+    es.addEventListener('done', (e) => {
+      const d = JSON.parse((e as MessageEvent).data) as { state: GenerationState; error?: string };
+      es.close();
+      esRef.current = null;
+      setLive((prev) =>
+        prev && prev.id === generationId ? { ...prev, state: d.state, error: d.error } : null,
+      );
+      refreshConversations();
+      if (activeId) openConversation(activeId);
+    });
+    es.onerror = () => {
+      // A dropped connection is retried by the browser with Last-Event-ID;
+      // do not close while the generation may still be running. Only stop
+      // once the connection failed permanently or the state is terminal.
+      if (es.readyState === EventSource.CLOSED) {
+        es.close();
+        if (esRef.current === es) esRef.current = null;
+        setLive((prev) => {
+          if (prev && prev.id === generationId && isTerminal(prev.state)) return prev;
+          // The generation record is gone server-side: drop the block and
+          // re-read the canonical conversation.
+          if (activeId) openConversation(activeId);
+          return null;
+        });
+      }
+    };
+  };
+
   const openConversation = (id: string) => {
     esRef.current?.close();
     esRef.current = null;
     setLive(null);
-    wrap(api<{ messages: ConversationMessageDTO[] }>(`/api/conversations/${id}`))
+    wrap(
+      api<{ messages: ConversationMessageDTO[]; activeGenerationId?: string }>(
+        `/api/conversations/${id}`,
+      ),
+    )
       .then((b) => {
         setMessages(b.messages);
         setActiveId(id);
         setError('');
+        // Phase 6: a reload resumes observation of an active generation,
+        // discovered from the server (never from client state).
+        if (b.activeGenerationId) {
+          observe(b.activeGenerationId);
+        }
       })
       .catch((e: Error) => setError(e.message));
   };
@@ -172,48 +263,7 @@ export function App() {
       }),
     )
       .then(({ generationId }) => {
-        setLive({ id: generationId, state: 'pending', content: '', reasoning: '' });
-        const es = new EventSource(`/api/generations/${generationId}/stream`);
-        esRef.current = es;
-        es.addEventListener('snapshot', (e) => {
-          const snap = JSON.parse((e as MessageEvent).data) as {
-            state: GenerationState;
-            content: string;
-            reasoning: string;
-            error?: string;
-          };
-          setLive({ id: generationId, ...snap });
-        });
-        es.addEventListener('delta', (e) => {
-          const d = JSON.parse((e as MessageEvent).data) as {
-            content?: string;
-            reasoning?: string;
-          };
-          setLive((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  content: prev.content + (d.content ?? ''),
-                  reasoning: prev.reasoning + (d.reasoning ?? ''),
-                }
-              : prev,
-          );
-        });
-        es.addEventListener('done', (e) => {
-          const d = JSON.parse((e as MessageEvent).data) as {
-            state: GenerationState;
-            error?: string;
-          };
-          es.close();
-          esRef.current = null;
-          setLive((prev) => (prev ? { ...prev, state: d.state, error: d.error } : null));
-          refreshConversations();
-          if (activeId) openConversation(activeId);
-        });
-        es.onerror = () => {
-          es.close();
-          esRef.current = null;
-        };
+        observe(generationId);
       })
       .catch((e: Error) => {
         setLive(null);
@@ -225,7 +275,8 @@ export function App() {
 
   const cancel = () => {
     if (!live || live.id === 'pending') return;
-    fetch(`/api/generations/${live.id}/cancel`, { method: 'POST' }).catch(() => {});
+    // Through the shared wrapper: attaches the CSRF token (INV-16).
+    wrap(api<never>(`/api/generations/${live.id}/cancel`, { method: 'POST' })).catch(() => {});
   };
 
   if (auth.kind === 'unknown') {
@@ -296,7 +347,7 @@ export function App() {
         </div>
       </aside>
       <section className="chat-pane">
-        <div className="transcript" aria-live="polite">
+        <div className="transcript" aria-live="polite" ref={transcriptRef}>
           {!activeId && <p className="muted empty-state">Where should we begin?</p>}
           {activeId &&
             messages.map((m) => (
@@ -316,12 +367,15 @@ export function App() {
           {live && (
             <div className="live-block">
               {live.reasoning.length > 0 && (
-                <details className="reasoning" open>
+                <details className={`reasoning${isTerminal(live.state) ? '' : ' shimmer'}`} open>
                   <summary>Thinking</summary>
                   <p className="reasoning-body">{live.reasoning}</p>
                 </details>
               )}
-              <p className="msg-assistant">{live.content || '\u00a0'}</p>
+              <p className="msg-assistant">
+                {live.content || '\u00a0'}
+                {!isTerminal(live.state) && <span className="cursor" aria-hidden="true" />}
+              </p>
               {isTerminal(live.state) && (
                 <p className={`status status-${live.state}`}>
                   {live.state === 'cancelled' && 'Cancelled'}

@@ -93,6 +93,9 @@ export interface ConversationDTO {
   updatedAt: string;
   malformed: boolean;
   messages: ConversationMessageDTO[];
+  /** Present when a non-terminal generation is running in this conversation
+   * (Phase 6): a reload resumes observing it. */
+  activeGenerationId?: string;
 }
 
 export interface StartGenerationDTO {

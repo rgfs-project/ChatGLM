@@ -6,8 +6,8 @@
 
 ## Status
 
-**Current phase**: Phase 5 — Providers and Models (complete)
-**Next phase**: Phase 6 — Production Streaming
+**Current phase**: Phase 6 — Production Streaming (complete)
+**Next phase**: Phase 7 — Core UI
 
 ## System Overview
 
@@ -90,7 +90,46 @@ variable with safe defaults.
 
 ## Generation Lifecycle
 
-**Status**: Phase 2 (in-memory). Phase 6 adds checkpoints, replay, and restart policy.
+**Status**: Phase 6 — reconnectable, server-owned, checkpointed.
+
+States: `pending → streaming → (completed | cancelled | failed | timed_out)`
+
+- `src/server/generations/manager.ts` — the guarded `finish()` is the only
+  path to a terminal state (INV-05); late provider chunks are dropped. Each
+  generation carries a per-generation provider instance (Phase 5 registry).
+- **Replay (INV-20)** — every SSE event has a monotonic id; an in-memory
+  ring buffer keeps the last `SSE_REPLAY_EVENTS` (default 2000 — roughly
+  25–75k tokens of deltas, bounded memory per generation; documented
+  trade-off: older reconnects get a resync instead of replay). A reconnect
+  with `Last-Event-ID` inside the window replays exactly the missing
+  events; behind the window or unknown → one `resync` event with the full
+  snapshot (reconciled by `assistantMessageId`); never a silent gap. The
+  server guarantees correctness; the client never deduplicates. Terminal
+  generations replay/resync then send `done` exactly once.
+- **Checkpoints** — `_system/generations/<uuid>.json` (disposable state,
+  never conversation history): owner, ids, state, content/reasoning so far,
+  last event id, timestamps. Written atomically on a
+  `GENERATION_CHECKPOINT_MS` cadence (default 1 s), at start, and never
+  per token. Removed after the canonical write settles.
+- **Restart policy (INV-21)** — in-flight generations do not survive a
+  restart. At startup, BEFORE the server accepts requests, every
+  non-terminal checkpoint is finalized exactly once: the partial output is
+  appended with `status=interrupted` (idempotent — if the process crashed
+  between the Markdown write and the checkpoint removal, the assistant
+  block with that id already exists and the write is skipped). A terminal
+  checkpoint left by a crash is cleaned up without writing.
+- **Races** — cancel vs completion, observer attaching during the terminal
+  transition, reconnect vs terminal, and a second generation for the same
+  conversation (`409 GENERATION_IN_PROGRESS`, INV-13) are all decided by
+  the guarded transition; tests drive them deterministically with gated
+  mock streams. A generation with no observers is never abandoned: it
+  runs to completion; only terminal generations are evicted after
+  `GENERATION_RETENTION_MS`. A disabled user's generation is cancelled
+  (`cancelAllForUser`); observers are closed on the next heartbeat.
+- `GET /api/conversations/:id` includes `activeGenerationId` while a
+  generation is running, so a page reload resumes observation.
+- The production server also serves the built client (`dist/client`) with
+  an SPA fallback (non-`/api` GETs).
 
 States: `pending → streaming → (completed | cancelled | failed | timed_out)`
 
@@ -241,8 +280,9 @@ name the invariant id in their title.
 | INV-17 | Privilege reduction revokes sessions | 4 | `auth/routes.ts` password change → `sessions.revokeAllForUser`; middleware reloads the user record per request | `src/server/auth.test.ts` |
 | INV-18 | Only validated (providerId, modelId) sent to provider | 5 | `providers/registry.ts` validatePair (cache-checked, one refresh on miss) in `generations/routes.ts` | `src/server/providers.test.ts`, `src/server/integration.test.ts` |
 | INV-19 | SSRF validation on every provider request | 5 | `providers/ssrf.ts` (config load + request-time DNS resolve, per-address checks, pinned connection, no redirects) | `src/server/providers.test.ts` |
-| INV-20 | SSE replay never silently skips; resync on gap | 6 | Pending | Pending |
-| INV-21 | Restart finalizes non-terminal generations | 6 | Pending | Pending |
+| INV-20 | SSE replay never silently skips; resync on gap | 6 | `generations/manager.ts` ring buffer + `generations/routes.ts` Last-Event-ID replay/resync | `src/server/streaming.test.ts`, `e2e/streaming.spec.ts` |
+| INV-21 | Restart finalizes non-terminal generations | 6 | `generations/checkpoints.ts` finalizeInterrupted (idempotent via hasAssistantMessage) in `index.ts` boot | `src/server/streaming.test.ts` |
+| INV-31 | Reduced motion fully stops non-essential animation | 6 | `client/styles.css` prefers-reduced-motion block + auto-scroll guard in `App.tsx` | E2E visual check (Phase 14 formal audit) |
 | INV-22 | Rendered Markdown never executes script/HTML | 7 | Pending | Pending |
 | INV-23 | Stale response never overwrites newer state | 8 | Pending | Pending |
 | INV-24 | Admin auth enforced server-side | 9 | Pending | Pending |
@@ -260,4 +300,4 @@ name the invariant id in their title.
 Phase reports are delivered at the end of each phase per contracts §10 and
 stored in the git history (commit messages and tags).
 
-**Status**: Phases 1–5 complete.
+**Status**: Phases 1–6 complete.

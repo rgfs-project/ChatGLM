@@ -67,9 +67,15 @@ export function docToMessages(blocks: Block[]): ConversationMessageDTO[] {
   return out;
 }
 
+export interface ConversationsRouterOptions {
+  /** Phase 6: resolves the active generation id for (user, conversation). */
+  activeGenerationFor?: (userId: string, conversationId: string) => string | null;
+}
+
 export function conversationsRouter(
   store: ConversationStore,
   userId: (req: Request) => string,
+  opts: ConversationsRouterOptions = {},
 ): Router {
   const router = Router();
 
@@ -128,6 +134,8 @@ export function conversationsRouter(
         malformed: false,
         messages: docToMessages(r.doc.blocks),
       };
+      const active = opts.activeGenerationFor?.(userId(req), id) ?? null;
+      if (active) dto.activeGenerationId = active;
       res.json(dto);
     } catch (err) {
       next(err);

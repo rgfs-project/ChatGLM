@@ -36,6 +36,9 @@ export interface GenerationRouteDeps {
   /** Resolves the acting user id (session in Phase 4+). */
   userId: (req: Request) => string;
   reservedOutputTokens: number;
+  /** Phase 6: when present, a disabled owner's generation is cancelled and
+   * their observers are closed on the next heartbeat. */
+  users?: { readUser: (userId: string) => Promise<{ status: 'active' | 'disabled' } | null> };
   logger?: { warn: (msg: string, fields?: Record<string, unknown>) => void };
 }
 
@@ -89,6 +92,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
           assistantMessageId,
           userMessageId,
           model,
+          providerId,
           provider,
           messages: prompt.messages,
           onTerminal: async (t) => {
@@ -162,17 +166,22 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
     const id = parsed.data.id;
     // Ownership (INV-15): another user's generation is a 404.
     const ownerId = deps.userId(req);
-    const owned = deps.manager.snapshotFor(ownerId, id);
-    if (!owned) {
+    if (!deps.manager.snapshotFor(ownerId, id)) {
       res
         .status(404)
         .json({ error: { code: ErrorCode.GENERATION_NOT_FOUND, message: 'Generation not found' } });
       return;
     }
 
+    // Last-Event-ID reconnect (INV-20): inside the replay window → replay the
+    // missing events; outside/unknown → one resync with the full snapshot.
+    // Never a silent gap.
+    const lastRaw = req.headers['last-event-id'];
+    const lastEventId =
+      typeof lastRaw === 'string' && /^\d+$/.test(lastRaw.trim()) ? Number(lastRaw.trim()) : null;
+
     // Attach and read the snapshot synchronously in the same macrotask: no
-    // event can be emitted in between, so the client sees the snapshot and
-    // then every subsequent event — nothing is missed before "live" starts.
+    // event can be emitted in between, so replay + live cover everything.
     const buffered: GenerationEvent[] = [];
     let live = false;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -207,7 +216,29 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
       Connection: 'keep-alive',
     });
 
-    sse(res, 0, 'snapshot', snap);
+    let replayedDone = false;
+    if (lastEventId === null) {
+      // Fresh connection: the current snapshot, then live.
+      sse(res, 0, 'snapshot', snap);
+    } else {
+      const replay = deps.manager.replayFor(ownerId, id, lastEventId);
+      if (!replay) {
+        // Evicted between the checks: nothing to serve.
+        endStream();
+        return;
+      }
+      if (replay.resync) {
+        // Too far behind or unknown id: one resync carrying the full
+        // snapshot; the client replaces its state by assistantMessageId.
+        sse(res, snap.state === 'streaming' ? lastEventId : 0, 'resync', snap);
+      } else {
+        for (const e of replay.events) {
+          sse(res, e.seq, e.event, e.data);
+          if (e.event === 'done') replayedDone = true;
+        }
+      }
+    }
+
     live = true;
     for (const e of buffered.splice(0)) {
       sse(res, e.seq, e.event, e.data);
@@ -217,16 +248,45 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
       }
     }
     if (isTerminal(snap.state)) {
-      sse(res, 1, 'done', {
-        state: snap.state,
-        ...(snap.error !== undefined ? { error: snap.error } : {}),
-      });
+      // Terminal generation: the replay may already have delivered done
+      // (replayedDone) — never send it twice. A fresh connection always
+      // gets one.
+      if (!replayedDone) {
+        const doneEvt = deps.manager.doneEventFor(ownerId, id);
+        if (doneEvt) {
+          sse(res, doneEvt.seq, 'done', doneEvt.data);
+        } else {
+          // The done event is settling behind the terminal state (the
+          // canonical write settles first): synthesize one with the
+          // current monotonic id so a client's Last-Event-ID never goes
+          // backward.
+          const seq = deps.manager.seqFor(ownerId, id) ?? 1;
+          sse(res, seq, 'done', {
+            state: snap.state,
+            ...(snap.error !== undefined ? { error: snap.error } : {}),
+          });
+        }
+      }
       endStream();
       return;
     }
 
-    // Heartbeat comment at least every 15 s (contracts §5).
-    heartbeat = setInterval(() => res.write(': ping\n\n'), 15_000);
+    // Heartbeat comment at least every 15 s (contracts §5). A disabled
+    // owner also gets their generation cancelled and this observer closed.
+    heartbeat = setInterval(() => {
+      res.write(': ping\n\n');
+      if (deps.users) {
+        void deps.users
+          .readUser(ownerId)
+          .then((u) => {
+            if (!u || u.status !== 'active') {
+              deps.manager.cancelFor(ownerId, id);
+              endStream();
+            }
+          })
+          .catch(() => {});
+      }
+    }, 15_000);
     heartbeat.unref?.();
     req.on('close', () => {
       if (heartbeat) clearInterval(heartbeat);

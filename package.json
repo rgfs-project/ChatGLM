@@ -27,7 +27,8 @@
     "index:rebuild": "tsx scripts/index-rebuild.ts",
     "user:create": "tsx scripts/user-create.ts",
     "user:status": "tsx scripts/user-status.ts",
-    "verify": "tsx scripts/verify.ts"
+    "verify": "tsx scripts/verify.ts",
+    "test:e2e": "npm run build && playwright test"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",
@@ -40,6 +41,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
+    "@playwright/test": "^1.66.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/express": "^5.0.6",

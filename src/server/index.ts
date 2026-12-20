@@ -4,6 +4,7 @@ import { createLogger } from './logger.js';
 import type { Logger } from './logger.js';
 import { ProviderRegistry } from './providers/registry.js';
 import { GenerationManager } from './generations/manager.js';
+import { CheckpointStore } from './generations/checkpoints.js';
 import { ConversationStore } from './storage/conversations.js';
 import { cleanupTempFilesRecursive } from './storage/fsutil.js';
 import { UserStore } from './auth/users.js';
@@ -17,6 +18,7 @@ const logger: Logger = createLogger(config.LOG_LEVEL);
 
 const dataRoot = resolve(config.DATA_DIR);
 const store = new ConversationStore(dataRoot);
+const checkpoints = new CheckpointStore(dataRoot);
 const users = new UserStore(dataRoot);
 const sessions = new SessionStore(dataRoot, {
   absoluteTtlMs: config.SESSION_ABSOLUTE_TTL,
@@ -31,24 +33,35 @@ const manager = new GenerationManager({
   timeoutMs: config.PROVIDER_TIMEOUT_MS,
   retentionMs: config.GENERATION_RETENTION_MS,
   maxGenerations: config.MAX_GENERATIONS,
+  replayEvents: config.SSE_REPLAY_EVENTS,
+  checkpoint: {
+    intervalMs: config.GENERATION_CHECKPOINT_MS,
+    write: (cp) => checkpoints.write(cp),
+    remove: (id) => checkpoints.remove(id),
+  },
   logger,
 });
 
 async function boot(): Promise<void> {
   // Startup maintenance: remove leftover temp files, rebuild stale indexes
-  // and the derived username map, sweep expired sessions, load providers.
+  // and the derived username map, sweep expired sessions, load providers,
+  // finalize interrupted generations (INV-21) — all BEFORE accepting
+  // traffic.
   const removed = await cleanupTempFilesRecursive(dataRoot, 4);
   if (removed > 0) logger.info('startup_temp_cleanup', { removed });
   const rebuilt = await store.rebuildAllIndexes();
   const userCount = await users.rebuildIndex();
   const swept = await sessions.sweep();
   await registry.load();
+  const interrupted = await checkpoints.finalizeInterrupted(store, logger);
   const providerIds = registry.listInfos().map((p) => p.id);
   logger.info('server_started_prep', {
     usersIndexed: rebuilt,
     usernames: userCount,
     sessionsSwept: swept,
     providers: providerIds,
+    interruptedGenerations: interrupted.finalized,
+    interruptedSkipped: interrupted.skipped,
   });
   // Warm model caches in the background; discovery failures never block boot.
   for (const id of providerIds) void registry.refresh(id).catch(() => {});
@@ -79,14 +92,19 @@ const app = createApp({
   },
 });
 
-const server: Server = app.listen(config.PORT, () => {
-  logger.info('server_started', { port: config.PORT, env: config.NODE_ENV });
-});
-
-void boot().catch((err: unknown) => {
-  logger.error('boot_maintenance_failed', {
+// Startup order matters (Phase 6): ALL boot maintenance — index rebuilds,
+// session sweep, provider load, and the interrupted-generation scan
+// (INV-21) — completes BEFORE the server accepts requests.
+try {
+  await boot();
+} catch (err) {
+  logger.error('boot_failed', {
     err: err instanceof Error ? err.message : String(err),
   });
+  process.exit(1);
+}
+const server: Server = app.listen(config.PORT, () => {
+  logger.info('server_started', { port: config.PORT, env: config.NODE_ENV });
 });
 
 // Periodic session sweep (expired sessions are disposable state).
@@ -108,4 +126,4 @@ function shutdown(signal: string) {
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 
-export { server };
+export { server, boot };

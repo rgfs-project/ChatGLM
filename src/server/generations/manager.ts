@@ -3,18 +3,31 @@ import { ErrorCode } from '@shared/errors.js';
 import { AppError } from '../errors.js';
 import { uuid } from '../util.js';
 import { ProviderFailure, type ChatProvider } from '../providers/types.js';
+import type { GenerationCheckpoint } from './checkpoints.js';
 
 /** SSE event delivered to observers. `seq` is the per-generation monotonic id. */
 export interface GenerationEvent {
   seq: number;
-  event: 'start' | 'delta' | 'done';
+  event: 'start' | 'delta' | 'done' | 'resync';
   data: Record<string, unknown>;
+}
+
+export interface CheckpointHooks {
+  /** Cadence and transition writes (never per token). */
+  intervalMs: number;
+  write: (cp: GenerationCheckpoint) => Promise<void>;
+  /** Called after the canonical write settles for a terminal generation. */
+  remove: (generationId: string) => Promise<void>;
 }
 
 export interface GenerationManagerOptions {
   timeoutMs: number;
   retentionMs: number;
   maxGenerations: number;
+  /** Ring buffer bound per generation for Last-Event-ID replay (INV-20). */
+  replayEvents?: number;
+  /** Phase 6 checkpoint hooks; omit to run without checkpoints. */
+  checkpoint?: CheckpointHooks;
   onEvict?: (generationId: string) => void;
   /** Called (fire-and-forget) when a generation must be persisted; provided
    * by the storage-integrated composition (Phase 3+). */
@@ -35,6 +48,8 @@ export interface StartOptions {
   assistantMessageId?: string;
   userMessageId?: string;
   model: string;
+  /** Attribution recorded on checkpoints and interrupted writes. */
+  providerId?: string;
   /** Provider instance resolved per generation (Phase 5 registry). */
   provider: ChatProvider;
   messages: ProviderChatMessage[];
@@ -49,6 +64,7 @@ interface GenerationRecord {
   userMessageId?: string;
   conversationId?: string;
   model: string;
+  providerId?: string;
   provider: ChatProvider;
   state: GenerationState;
   content: string;
@@ -57,6 +73,9 @@ interface GenerationRecord {
   createdAt: number;
   terminalAt?: number;
   seq: number;
+  /** Ring buffer of the last `replayEvents` events (INV-20 replay bound). */
+  ring: GenerationEvent[];
+  lastCheckpointAt: number;
   abort: AbortController;
   cancelRequested: boolean;
   timedOut: boolean;
@@ -127,12 +146,15 @@ export class GenerationManager {
       userMessageId: opts.userMessageId,
       conversationId: opts.conversationId,
       model: opts.model,
+      providerId: opts.providerId,
       provider: opts.provider,
       state: 'pending',
       content: '',
       reasoning: '',
       createdAt: Date.now(),
       seq: 0,
+      ring: [],
+      lastCheckpointAt: Date.now(),
       abort: new AbortController(),
       cancelRequested: false,
       timedOut: false,
@@ -149,6 +171,14 @@ export class GenerationManager {
       state: gen.state,
     });
     this.enforceCap();
+    // Initial checkpoint (state pending): a crash before the first cadence
+    // tick is still restart-recoverable (INV-21).
+    void this.writeCheckpoint(gen).catch((err: unknown) => {
+      this.opts.logger?.warn('checkpoint_write_failed', {
+        generationId: gen.id,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    });
     // Fire-and-forget; all failures land in the state machine.
     void this.run(gen, opts.messages);
     return { id: gen.id, assistantMessageId: gen.assistantMessageId };
@@ -214,6 +244,70 @@ export class GenerationManager {
     const gen = this.generations.get(id);
     if (!gen || gen.ownerId !== ownerId) return null;
     return this.attach(id, observer);
+  }
+
+  /**
+   * Replay decision for a reconnecting observer (INV-20): the events after
+   * `lastEventId`, or `resync: true` when the client is beyond the replay
+   * window / the id is unknown — never a silent gap. Null → not found.
+   */
+  replayFor(
+    ownerId: string,
+    id: string,
+    lastEventId: number,
+  ): { events: GenerationEvent[]; resync: boolean } | null {
+    const gen = this.generations.get(id);
+    if (!gen || gen.ownerId !== ownerId) return null;
+    // An id ahead of the stream is unknown → full resync.
+    if (lastEventId > gen.seq) return { events: [], resync: true };
+    const oldest = gen.ring.length > 0 ? gen.ring[0]!.seq : gen.seq + 1;
+    // The client is behind the retained window → resync.
+    if (lastEventId < oldest - 1) return { events: [], resync: true };
+    return { events: gen.ring.filter((e) => e.seq > lastEventId), resync: false };
+  }
+
+  /** The `done` event from the ring, for terminal replays. */
+  doneEventFor(ownerId: string, id: string): GenerationEvent | null {
+    const gen = this.generations.get(id);
+    if (!gen || gen.ownerId !== ownerId || !isTerminal(gen.state)) return null;
+    for (let i = gen.ring.length - 1; i >= 0; i--) {
+      const e = gen.ring[i];
+      if (e && e.event === 'done') return e;
+    }
+    return null;
+  }
+
+  /** The latest emitted event id (for synthesizing a well-ordered done). */
+  seqFor(ownerId: string, id: string): number | null {
+    const gen = this.generations.get(id);
+    if (!gen || gen.ownerId !== ownerId) return null;
+    return gen.seq;
+  }
+
+  /** Active (non-terminal) generation id for a conversation, or null. */
+  activeFor(ownerId: string, conversationId: string): string | null {
+    const id = this.activeByConversation.get(conversationId);
+    if (!id) return null;
+    const gen = this.generations.get(id);
+    if (!gen || gen.ownerId !== ownerId || isTerminal(gen.state)) return null;
+    return gen.id;
+  }
+
+  /**
+   * Cancels every non-terminal generation owned by a user (e.g. the user was
+   * disabled or deleted mid-generation). Returns the cancelled ids.
+   */
+  cancelAllForUser(ownerId: string): string[] {
+    const cancelled: string[] = [];
+    for (const gen of this.generations.values()) {
+      if (gen.ownerId === ownerId && !isTerminal(gen.state)) {
+        gen.cancelRequested = true;
+        gen.abort.abort();
+        this.finish(gen, 'cancelled');
+        cancelled.push(gen.id);
+      }
+    }
+    return cancelled;
   }
 
   /** Evicts terminal generations past the retention window; enforces the cap. */
@@ -288,6 +382,9 @@ export class GenerationManager {
               data.reasoning = chunk.reasoning;
             }
             if (Object.keys(data).length > 0) this.emit(gen, 'delta', data);
+            // Checkpoint cadence: at most one write per interval — never
+            // one write per token (Phase 6).
+            this.maybeCheckpoint(gen);
           },
         });
       }
@@ -323,7 +420,10 @@ export class GenerationManager {
    * The single guarded terminal transition (INV-05): exactly one terminal
    * state is ever reached; every later call is dropped. The `done` event is
    * emitted after the canonical persistence hook settles, so observers never
-   * see `done` before the conversation file holds the assistant message.
+   * see `done` before the conversation file holds the assistant message. The
+   * checkpoint is removed after the canonical write settles: if the process
+   * crashes in between, the startup scan finds a non-terminal checkpoint and
+   * skips the write because the assistant block already exists (INV-21).
    */
   private finish(
     gen: GenerationRecord,
@@ -339,6 +439,7 @@ export class GenerationManager {
       state: gen.state,
       ...(gen.error !== undefined ? { error: gen.error } : {}),
     };
+    const emitDone = () => this.emit(gen, 'done', doneData);
     if (gen.onTerminal) {
       const result: TerminalResult = {
         state,
@@ -348,17 +449,65 @@ export class GenerationManager {
       };
       void gen
         .onTerminal(result)
+        .then(() => this.removeCheckpoint(gen))
         .catch((err: unknown) => {
           this.opts.logger?.warn('terminal_persist_failed', {
             generationId: gen.id,
             err: err instanceof Error ? err.message : String(err),
           });
         })
-        .finally(() => this.emit(gen, 'done', doneData));
+        .finally(emitDone);
     } else {
-      this.emit(gen, 'done', doneData);
+      void this.removeCheckpoint(gen)
+        .catch(() => {})
+        .finally(emitDone);
     }
     return true;
+  }
+
+  /** Cadence-gated checkpoint write (never per token). */
+  private maybeCheckpoint(gen: GenerationRecord): void {
+    const cp = this.opts.checkpoint;
+    if (!cp) return;
+    const now = Date.now();
+    if (now - gen.lastCheckpointAt < cp.intervalMs) return;
+    gen.lastCheckpointAt = now;
+    void this.writeCheckpoint(gen).catch((err: unknown) => {
+      this.opts.logger?.warn('checkpoint_write_failed', {
+        generationId: gen.id,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }
+
+  private checkpointOf(gen: GenerationRecord): GenerationCheckpoint {
+    return {
+      id: gen.id,
+      ownerId: gen.ownerId ?? '00000000-0000-0000-0000-000000000000',
+      conversationId: gen.conversationId ?? '00000000-0000-0000-0000-000000000000',
+      assistantMessageId: gen.assistantMessageId,
+      ...(gen.userMessageId !== undefined ? { userMessageId: gen.userMessageId } : {}),
+      providerId: gen.providerId ?? 'unknown',
+      model: gen.model,
+      state: gen.state,
+      content: gen.content,
+      reasoning: gen.reasoning,
+      lastEventId: gen.seq,
+      createdAt: gen.createdAt,
+      updatedAt: Date.now(),
+    };
+  }
+
+  private async writeCheckpoint(gen: GenerationRecord): Promise<void> {
+    const cp = this.opts.checkpoint;
+    if (!cp) return;
+    await cp.write(this.checkpointOf(gen));
+  }
+
+  private async removeCheckpoint(gen: GenerationRecord): Promise<void> {
+    const cp = this.opts.checkpoint;
+    if (!cp) return;
+    await cp.remove(gen.id);
   }
 
   private emit(
@@ -368,6 +517,10 @@ export class GenerationManager {
   ): void {
     gen.seq += 1;
     const e: GenerationEvent = { seq: gen.seq, event, data };
+    // Bounded replay history (INV-20): keep the last `replayEvents` events.
+    gen.ring.push(e);
+    const bound = this.opts.replayEvents ?? 2000;
+    if (gen.ring.length > bound) gen.ring.splice(0, gen.ring.length - bound);
     for (const obs of gen.observers) {
       try {
         obs(e);

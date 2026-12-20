@@ -18,6 +18,9 @@ const ConfigSchema = z.object({
   // Phase 2: in-memory generation lifecycle bounds
   GENERATION_RETENTION_MS: z.coerce.number().int().min(1000).default(3600000),
   MAX_GENERATIONS: z.coerce.number().int().min(1).default(200),
+  // Phase 6: production streaming
+  GENERATION_CHECKPOINT_MS: z.coerce.number().int().min(100).default(1000),
+  SSE_REPLAY_EVENTS: z.coerce.number().int().min(10).max(100_000).default(2000),
   // Phase 3: temporary single-user identity (replaced by sessions in Phase 4)
   LOCAL_USER_ID: z
     .string()

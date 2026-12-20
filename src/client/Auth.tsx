@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, ApiError } from './api.js';
+import { api, ApiError, setCsrfToken } from './api.js';
 
 /**
  * Minimal auth screens (Phase 4): login, registration (only when open),
@@ -26,16 +26,18 @@ export function LoginScreen({ onAuthenticated }: { onAuthenticated: (user: Sessi
     setError('');
     try {
       if (mode === 'login') {
-        const body = await api<{ user: SessionUser }>('/api/auth/login', {
+        const body = await api<{ user: SessionUser; csrfToken: string }>('/api/auth/login', {
           method: 'POST',
           body: JSON.stringify({ username, password }),
         });
+        setCsrfToken(body.csrfToken);
         onAuthenticated(body.user);
       } else {
-        const body = await api<{ user: SessionUser }>('/api/auth/register', {
+        const body = await api<{ user: SessionUser; csrfToken: string }>('/api/auth/register', {
           method: 'POST',
           body: JSON.stringify({ username, password }),
         });
+        setCsrfToken(body.csrfToken);
         onAuthenticated(body.user);
       }
     } catch (err) {

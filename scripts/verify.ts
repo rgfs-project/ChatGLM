@@ -273,7 +273,15 @@ async function main(): Promise<number> {
   const mockRef: { current: MockProvider | null } = { current: null };
 
   await step('start mock provider', async () => {
-    mockRef.current = await startMockProvider();
+    mockRef.current = await startMockProvider({
+      // The trailing slow chunk lets verify disconnect mid-stream and
+      // reconnect with Last-Event-ID.
+      script: [
+        { reasoning: 'thinking about it', delayMs: 2 },
+        { content: 'Hello', delayMs: 2 },
+        { content: ' world', delayMs: 1200 },
+      ],
+    });
     return mockRef.current.baseUrl;
   });
 
@@ -390,6 +398,79 @@ async function main(): Promise<number> {
     }
     return 'user + assistant messages on disk';
   });
+
+  await step(
+    'disconnect → reconnect with Last-Event-ID → one assistant write (INV-20/07)',
+    async () => {
+      const convo = await request(port, 'POST', '/api/conversations', {
+        headers: authHeaders(admin),
+        body: {},
+      });
+      const id2 = String((convo.body as { id: string }).id);
+      const start = await request(port, 'POST', '/api/generations', {
+        headers: authHeaders(admin),
+        body: {
+          conversationId: id2,
+          providerId: 'local',
+          model: 'mock-model-a',
+          content: 'Replay me',
+        },
+      });
+      if (start.status !== 202) throw new Error(`expected 202, got ${start.status}`);
+      const gid = String((start.body as { generationId: string }).generationId);
+
+      // Read partially, then drop the connection mid-stream.
+      const ac = new AbortController();
+      const res = await fetch(`http://127.0.0.1:${port}/api/generations/${gid}/stream`, {
+        headers: { Cookie: admin.cookie },
+        signal: ac.signal,
+      });
+      const reader = res.body!.getReader();
+      let partial = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        partial += new TextDecoder().decode(value);
+        if (partial.includes('Hello')) {
+          ac.abort();
+          break;
+        }
+      }
+      const blocks = partial.split('\n\n').filter((b) => b.includes('id: '));
+      const lastBlock = blocks.at(-1) ?? '';
+      const lastId = Number(/id: (\d+)/.exec(lastBlock)?.[1] ?? '0');
+      if (!Number.isFinite(lastId) || lastId <= 0) throw new Error('no event id captured');
+
+      // The generation runs to completion server-side (INV-06).
+      for (let i = 0; i < 100; i++) {
+        const snap = await getJson(port, `/api/generations/${gid}`, { Cookie: admin.cookie });
+        const st = (snap.body as { state?: string }).state;
+        if (st === 'completed') break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      // Reconnect with Last-Event-ID: replay, no snapshot, then done.
+      const res2 = await fetch(`http://127.0.0.1:${port}/api/generations/${gid}/stream`, {
+        headers: { Cookie: admin.cookie, 'Last-Event-ID': String(lastId) },
+      });
+      const text2 = await res2.text();
+      if (!text2.includes('event: done')) throw new Error('reconnect stream had no done event');
+      if (text2.includes('event: snapshot')) throw new Error('reconnect sent a snapshot');
+      if (text2.includes('event: resync')) throw new Error('reconnect sent a resync');
+
+      // Exactly one canonical assistant write, full content.
+      const after = await getJson(port, `/api/conversations/${id2}`, { Cookie: admin.cookie });
+      const messages =
+        (after.body as { messages?: Array<{ role: string; content: string }> }).messages ?? [];
+      const assistants = messages.filter((m) => m.role === 'assistant');
+      if (assistants.length !== 1 || assistants[0]?.content !== 'Hello world') {
+        throw new Error(
+          `expected exactly one assistant "Hello world", got ${JSON.stringify(assistants)}`,
+        );
+      }
+      return `replayed after id ${lastId}, one assistant write`;
+    },
+  );
 
   await step('create second user via CLI', async () => {
     const out = await runNpmWithStdin(

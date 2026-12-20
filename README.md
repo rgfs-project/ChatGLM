@@ -33,7 +33,8 @@ npm run dev
 - `npm run dev` — client + server with hot reload
 - `npm test` — unit + integration tests
 - `npm run build && npm start` — production build and run
-- `npm run verify` — build + real-server smoke verification
+- `npm run verify` — build + real-server smoke verification (incl. SSE replay)
+- `npm run test:e2e` — build + Playwright browser tests (reload resume, network drop, cancel)
 - `npm run typecheck` / `npm run lint` / `npm run format:check` — quality gates
 
 ## First Admin & Users

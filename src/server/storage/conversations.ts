@@ -199,6 +199,21 @@ export class ConversationStore {
   }
 
   /**
+   * Crash-idempotency probe (INV-21): does this conversation already contain
+   * an assistant block with this id? Used by the startup scan to skip a
+   * duplicated interrupted write.
+   */
+  async hasAssistantMessage(
+    userId: string,
+    conversationId: string,
+    assistantMessageId: string,
+  ): Promise<boolean> {
+    const r = await this.readDoc(userId, conversationId);
+    if (!r.ok) return false;
+    return r.doc.blocks.some((b) => b.type === 'assistant' && b.id === assistantMessageId);
+  }
+
+  /**
    * Appends the reasoning block (if any) and the assistant block with the
    * matching status exactly once (INV-07). Returns false when the
    * conversation no longer exists (deleted mid-generation): the write is
