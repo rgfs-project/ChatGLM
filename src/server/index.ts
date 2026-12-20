@@ -7,6 +7,9 @@ import { ProviderFailure, type ChatProvider } from './providers/types.js';
 import { GenerationManager } from './generations/manager.js';
 import { ConversationStore } from './storage/conversations.js';
 import { cleanupTempFilesRecursive } from './storage/fsutil.js';
+import { UserStore } from './auth/users.js';
+import { SessionStore } from './auth/sessions.js';
+import { RateLimiter } from './auth/rateLimit.js';
 import { resolve } from 'node:path';
 import type { Server } from 'node:http';
 
@@ -21,6 +24,14 @@ if (config.LLAMA_BASE_URL) {
     timeoutMs: config.PROVIDER_TIMEOUT_MS,
   });
 }
+
+const dataRoot = resolve(config.DATA_DIR);
+const store = new ConversationStore(dataRoot);
+const users = new UserStore(dataRoot);
+const sessions = new SessionStore(dataRoot, {
+  absoluteTtlMs: config.SESSION_ABSOLUTE_TTL,
+  idleTtlMs: config.SESSION_IDLE_TTL,
+});
 
 const manager = new GenerationManager({
   provider: provider ?? {
@@ -37,16 +48,19 @@ const manager = new GenerationManager({
   logger,
 });
 
-const dataRoot = resolve(config.DATA_DIR);
-const store = new ConversationStore(dataRoot);
-const localUserId = config.LOCAL_USER_ID; // INV-14: server-side config only
-
 async function boot(): Promise<void> {
-  // Startup maintenance: remove leftover temp files, rebuild stale indexes.
+  // Startup maintenance: remove leftover temp files, rebuild stale indexes
+  // and the derived username map, sweep expired sessions.
   const removed = await cleanupTempFilesRecursive(dataRoot, 4);
   if (removed > 0) logger.info('startup_temp_cleanup', { removed });
   const rebuilt = await store.rebuildAllIndexes();
-  logger.info('server_started_prep', { usersIndexed: rebuilt });
+  const userCount = await users.rebuildIndex();
+  const swept = await sessions.sweep();
+  logger.info('server_started_prep', {
+    usersIndexed: rebuilt,
+    usernames: userCount,
+    sessionsSwept: swept,
+  });
 }
 
 const app = createApp({
@@ -54,11 +68,20 @@ const app = createApp({
   logger,
   provider,
   store,
-  userId: () => localUserId,
+  auth: {
+    users,
+    sessions,
+    // Auth rate limits (INV-29): per process, per contracts §5/GAP-4.
+    loginLimiter: new RateLimiter({ limit: 5, windowMs: 15 * 60_000 }),
+    registerLimiter: new RateLimiter({ limit: 3, windowMs: 60 * 60_000 }),
+    passwordLimiter: new RateLimiter({ limit: 3, windowMs: 60 * 60_000 }),
+  },
   generations: {
     manager,
     store,
-    userId: () => localUserId,
+    // Overridden by createApp's auth wiring (session identity); the value
+    // here only applies to the pre-auth fallback path.
+    userId: () => config.LOCAL_USER_ID,
     contextTokens: config.DEFAULT_CONTEXT_TOKENS,
     reservedOutputTokens: config.MAX_OUTPUT_TOKENS,
     providerId: () => 'local',
@@ -75,6 +98,12 @@ void boot().catch((err: unknown) => {
     err: err instanceof Error ? err.message : String(err),
   });
 });
+
+// Periodic session sweep (expired sessions are disposable state).
+const sessionSweepTimer = setInterval(() => {
+  void sessions.sweep().catch(() => {});
+}, 15 * 60_000);
+sessionSweepTimer.unref?.();
 
 function shutdown(signal: string) {
   logger.info('server_stopping', { signal });

@@ -1,7 +1,11 @@
 /**
- * Phase 1 verification: build, start the real server on an ephemeral port with
- * a temporary DATA_DIR, check health 200 + shape, unknown route → canonical
- * 404, then clean shutdown.
+ * End-to-end verification against the real build: mock provider + production
+ * server on an ephemeral port with a temporary DATA_DIR.
+ *
+ * Phase 4 flow: create an admin via the CLI (stdin password) → log in → full
+ * conversation flow → create a second user → confirm isolation → disable the
+ * second user → confirm their session is rejected → restart → persistence →
+ * log out → protected routes 401.
  */
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -15,6 +19,17 @@ interface Step {
   name: string;
   ok: boolean;
   detail?: string;
+}
+
+interface Resp {
+  status: number;
+  body: unknown;
+  setCookie: string[];
+}
+
+interface AuthSession {
+  cookie: string;
+  csrfToken: string;
 }
 
 function run(cmd: string, args: string[], opts: { cwd?: string } = {}): Promise<void> {
@@ -31,91 +46,115 @@ function run(cmd: string, args: string[], opts: { cwd?: string } = {}): Promise<
   });
 }
 
-function getJson(port: number, path: string): Promise<{ status: number; body: unknown }> {
+/** Runs `npm run <script>` piping `stdin` in (for CLI password prompts). */
+function runNpmWithStdin(
+  script: string,
+  args: string[],
+  stdin: string,
+  env: NodeJS.ProcessEnv,
+): Promise<string> {
   return new Promise((resolve, reject) => {
-    const req = httpGet(`http://127.0.0.1:${port}${path}`, (res: IncomingMessage) => {
-      let data = '';
-      res.on('data', (c) => (data += c));
-      res.on('end', () => {
-        let body: unknown;
-        try {
-          body = JSON.parse(data);
-        } catch {
-          body = data;
-        }
-        resolve({ status: res.statusCode ?? 0, body });
-      });
+    const child = spawn('npm', ['run', script, '--', ...args], {
+      shell: true,
+      env: { ...process.env, ...env },
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
-    req.on('error', reject);
+    let out = '';
+    child.stdout?.on('data', (c) => (out += String(c)));
+    child.stderr?.on('data', (c) => (out += String(c)));
+    child.stdin?.write(stdin);
+    child.stdin?.end();
+    child.on('exit', (code) =>
+      code === 0
+        ? resolve(out)
+        : reject(new Error(`npm run ${script} exited ${code}: ${out.trim()}`)),
+    );
+    child.on('error', reject);
   });
 }
 
-function postJson(
+function request(
   port: number,
+  method: string,
   path: string,
-  payload: unknown,
-): Promise<{ status: number; body: Record<string, unknown> }> {
+  opts: { body?: unknown; headers?: Record<string, string> } = {},
+): Promise<Resp> {
   return new Promise((resolve, reject) => {
-    const data = JSON.stringify(payload);
+    const data = opts.body === undefined ? null : JSON.stringify(opts.body);
     const r = httpRequest(
       {
         host: '127.0.0.1',
         port,
         path,
-        method: 'POST',
+        method,
         headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(data),
+          ...(data
+            ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }
+            : {}),
+          ...(opts.headers ?? {}),
         },
       },
       (res: IncomingMessage) => {
         let body = '';
         res.on('data', (c) => (body += c));
         res.on('end', () => {
-          let parsed: Record<string, unknown> = {};
+          let parsed: unknown = null;
           try {
-            parsed = JSON.parse(body) as Record<string, unknown>;
+            parsed = body ? JSON.parse(body) : null;
           } catch {
-            parsed = {};
+            parsed = body;
           }
-          resolve({ status: res.statusCode ?? 0, body: parsed });
+          const raw = res.headers['set-cookie'];
+          resolve({
+            status: res.statusCode ?? 0,
+            body: parsed,
+            setCookie: Array.isArray(raw) ? raw : raw ? [raw] : [],
+          });
         });
       },
     );
     r.on('error', reject);
-    r.write(data);
+    if (data) r.write(data);
     r.end();
   });
 }
 
-function requestWithMethod(
-  port: number,
-  method: string,
-  path: string,
-): Promise<{ status: number; body: unknown }> {
-  return new Promise((resolve, reject) => {
-    const r = httpRequest({ host: '127.0.0.1', port, path, method }, (res: IncomingMessage) => {
-      let body = '';
-      res.on('data', (c) => (body += c));
-      res.on('end', () => {
-        let parsed: unknown = null;
-        try {
-          parsed = body ? JSON.parse(body) : null;
-        } catch {
-          parsed = body;
-        }
-        resolve({ status: res.statusCode ?? 0, body: parsed });
-      });
-    });
-    r.on('error', reject);
-    r.end();
-  });
-}
-
-function readSse(port: number, generationId: string): Promise<string> {
+function getJson(port: number, path: string, headers?: Record<string, string>): Promise<Resp> {
   return new Promise((resolve, reject) => {
     const req = httpGet(
-      `http://127.0.0.1:${port}/api/generations/${generationId}/stream`,
+      { host: '127.0.0.1', port, path, headers: headers ?? {} },
+      (res: IncomingMessage) => {
+        let body = '';
+        res.on('data', (c) => (body += c));
+        res.on('end', () => {
+          let parsed: unknown = null;
+          try {
+            parsed = body ? JSON.parse(body) : null;
+          } catch {
+            parsed = body;
+          }
+          const raw = res.headers['set-cookie'];
+          resolve({
+            status: res.statusCode ?? 0,
+            body: parsed,
+            setCookie: Array.isArray(raw) ? raw : raw ? [raw] : [],
+          });
+        });
+      },
+    );
+    req.on('error', reject);
+  });
+}
+
+function readSse(port: number, generationId: string, cookie: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const req = httpGet(
+      {
+        host: '127.0.0.1',
+        port,
+        path: `/api/generations/${generationId}/stream`,
+        headers: { Cookie: cookie },
+      },
       (res: IncomingMessage) => {
         let data = '';
         res.on('data', (c) => (data += c));
@@ -152,6 +191,66 @@ async function waitForHealth(port: number, tries = 50): Promise<void> {
   throw new Error('server did not become healthy');
 }
 
+function cookieFrom(res: Resp): string {
+  const raw = res.setCookie[0];
+  if (!raw) throw new Error('no Set-Cookie header in response');
+  const pair = raw.split(';')[0];
+  if (!pair) throw new Error('malformed Set-Cookie header');
+  return pair;
+}
+
+function errorBody(body: unknown): { code?: string } {
+  if (body && typeof body === 'object' && 'error' in (body as Record<string, unknown>)) {
+    const e = (body as { error?: { code?: string } }).error;
+    if (e && typeof e === 'object') return { code: e.code };
+  }
+  return {};
+}
+
+async function login(port: number, username: string, password: string): Promise<AuthSession> {
+  const res = await request(port, 'POST', '/api/auth/login', { body: { username, password } });
+  if (res.status !== 200) {
+    throw new Error(
+      `login "${username}" expected 200, got ${res.status} ${JSON.stringify(res.body)}`,
+    );
+  }
+  const body = res.body as { csrfToken?: string };
+  if (typeof body.csrfToken !== 'string' || body.csrfToken.length === 0) {
+    throw new Error('login response missing csrfToken');
+  }
+  return { cookie: cookieFrom(res), csrfToken: body.csrfToken };
+}
+
+function authHeaders(s: AuthSession): Record<string, string> {
+  return { Cookie: s.cookie, 'X-CSRF-Token': s.csrfToken };
+}
+
+async function startServer(port: number, dataDir: string, mockUrl: string) {
+  const child = spawn(process.execPath, ['dist/server/index.js'], {
+    env: {
+      ...process.env,
+      PORT: String(port),
+      DATA_DIR: dataDir,
+      NODE_ENV: 'production',
+      LLAMA_BASE_URL: mockUrl,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  await waitForHealth(port);
+  return child;
+}
+
+function stopServer(child: ReturnType<typeof spawn>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('server did not exit')), 5000);
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      resolve(`exit ${code}`);
+    });
+    child.kill('SIGTERM');
+  });
+}
+
 async function main(): Promise<number> {
   const steps: Step[] = [];
   const step = async (name: string, fn: () => Promise<string | undefined | void>) => {
@@ -169,6 +268,7 @@ async function main(): Promise<number> {
 
   const dataDir = await mkdtemp(join(tmpdir(), 'chatglm-verify-'));
   const port = await freePort();
+  const cliEnv = { DATA_DIR: dataDir };
   let child: ReturnType<typeof spawn> | null = null;
   const mockRef: { current: MockProvider | null } = { current: null };
 
@@ -177,18 +277,8 @@ async function main(): Promise<number> {
     return mockRef.current.baseUrl;
   });
 
-  await step('start server', () => {
-    child = spawn(process.execPath, ['dist/server/index.js'], {
-      env: {
-        ...process.env,
-        PORT: String(port),
-        DATA_DIR: dataDir,
-        NODE_ENV: 'production',
-        LLAMA_BASE_URL: mockRef.current?.baseUrl ?? '',
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    return waitForHealth(port);
+  await step('start server', async () => {
+    child = await startServer(port, dataDir, mockRef.current?.baseUrl ?? '');
   });
 
   await step('health shape', async () => {
@@ -202,41 +292,80 @@ async function main(): Promise<number> {
 
   await step('unknown route → canonical 404', async () => {
     const res = await getJson(port, '/api/nope');
-    const body = res.body as { error?: { code?: string } };
-    if (res.status !== 404 || body?.error?.code !== 'NOT_FOUND') {
+    const e = errorBody(res.body);
+    if (res.status !== 404 || e.code !== 'NOT_FOUND') {
       throw new Error(`expected canonical 404, got ${res.status} ${JSON.stringify(res.body)}`);
     }
   });
 
-  await step('model discovery via provider', async () => {
+  await step('unauthenticated protected route → 401', async () => {
     const res = await getJson(port, '/api/models');
-    const body = res.body as { models?: string[] };
-    if (res.status !== 200 || !Array.isArray(body?.models) || body.models.length === 0) {
-      throw new Error(`expected models, got ${JSON.stringify(res.body)}`);
+    const e = errorBody(res.body);
+    if (res.status !== 401 || e.code !== 'UNAUTHENTICATED') {
+      throw new Error(
+        `expected 401 UNAUTHENTICATED, got ${res.status} ${JSON.stringify(res.body)}`,
+      );
     }
-    return body.models.join(', ');
+  });
+
+  await step('registration closed → REGISTRATION_CLOSED', async () => {
+    const res = await request(port, 'POST', '/api/auth/register', {
+      body: { username: 'walkin', password: 'password123' },
+    });
+    const e = errorBody(res.body);
+    if (res.status !== 403 || e.code !== 'REGISTRATION_CLOSED') {
+      throw new Error(
+        `expected 403 REGISTRATION_CLOSED, got ${res.status} ${JSON.stringify(res.body)}`,
+      );
+    }
+  });
+
+  await step('create admin via CLI (stdin password)', async () => {
+    const out = await runNpmWithStdin(
+      'user:create',
+      ['--username', 'admin', '--admin'],
+      'correct horse battery\n',
+      cliEnv,
+    );
+    if (!out.includes('Created admin "admin"')) {
+      throw new Error(`unexpected CLI output: ${out.trim()}`);
+    }
+    return 'admin created';
+  });
+
+  let admin: AuthSession = { cookie: '', csrfToken: '' };
+  await step('admin login → session cookie + CSRF token', async () => {
+    admin = await login(port, 'admin', 'correct horse battery');
+    return 'session issued';
   });
 
   let conversationId = '';
   await step('conversation create + generation over real HTTP/SSE', async () => {
-    const convo = await postJson(port, '/api/conversations', {});
-    if (convo.status !== 201 || !convo.body?.id) {
+    const convo = await request(port, 'POST', '/api/conversations', {
+      headers: authHeaders(admin),
+      body: {},
+    });
+    if (
+      convo.status !== 201 ||
+      !convo.body ||
+      typeof (convo.body as { id?: string }).id !== 'string'
+    ) {
       throw new Error(`expected 201 conversation, got ${convo.status}`);
     }
-    conversationId = String(convo.body.id);
-    const start = await postJson(port, '/api/generations', {
-      conversationId,
-      model: 'mock-model-a',
-      content: 'Hello there',
+    conversationId = String((convo.body as { id: string }).id);
+    const start = await request(port, 'POST', '/api/generations', {
+      headers: authHeaders(admin),
+      body: { conversationId, model: 'mock-model-a', content: 'Hello there' },
     });
-    if (start.status !== 202 || !start.body?.generationId) {
+    if (start.status !== 202 || !start.body) {
       throw new Error(`expected 202 + generationId, got ${start.status}`);
     }
-    const text = await readSse(port, String(start.body.generationId));
+    const text = await readSse(
+      port,
+      String((start.body as { generationId: string }).generationId),
+      admin.cookie,
+    );
     const doneBlocks = text.split('\n\n').filter((b) => b.includes('event: done'));
-    if (doneBlocks.length === 0) {
-      throw new Error('no done event in stream');
-    }
     const doneBlock = doneBlocks[0];
     if (!doneBlock) throw new Error('no done event in stream');
     const done = JSON.parse(doneBlock.split('data: ')[1] ?? '{}') as { state?: string };
@@ -251,7 +380,9 @@ async function main(): Promise<number> {
   });
 
   await step('conversation persisted with the assistant reply', async () => {
-    const res = await getJson(port, `/api/conversations/${conversationId}`);
+    const res = await getJson(port, `/api/conversations/${conversationId}`, {
+      Cookie: admin.cookie,
+    });
     const body = res.body as { messages?: Array<{ role: string; content: string }> };
     const messages = body?.messages ?? [];
     if (messages.length !== 2 || messages[1]?.content !== 'Hello world') {
@@ -260,57 +391,103 @@ async function main(): Promise<number> {
     return 'user + assistant messages on disk';
   });
 
-  await step('clean shutdown', () => {
-    const c = child;
-    if (!c) throw new Error('server never started');
-    return new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('server did not exit')), 5000);
-      c.on('exit', (code) => {
-        clearTimeout(timer);
-        resolve(`exit ${code}`);
-      });
-      c.kill('SIGTERM');
-    });
+  await step('create second user via CLI', async () => {
+    const out = await runNpmWithStdin(
+      'user:create',
+      ['--username', 'mallory'],
+      'hunter2 hunter2\n',
+      cliEnv,
+    );
+    if (!out.includes('Created user "mallory"')) {
+      throw new Error(`unexpected CLI output: ${out.trim()}`);
+    }
+    return 'mallory created';
   });
 
-  await step('restart: persistence from canonical Markdown', async () => {
-    child = spawn(process.execPath, ['dist/server/index.js'], {
-      env: {
-        ...process.env,
-        PORT: String(port),
-        DATA_DIR: dataDir,
-        NODE_ENV: 'production',
-        LLAMA_BASE_URL: mockRef.current?.baseUrl ?? '',
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
+  let mallory: AuthSession = { cookie: '', csrfToken: '' };
+  await step('second user login', async () => {
+    mallory = await login(port, 'mallory', 'hunter2 hunter2');
+  });
+
+  await step('cross-user isolation: 404, not 403 (INV-15)', async () => {
+    const read = await getJson(port, `/api/conversations/${conversationId}`, {
+      Cookie: mallory.cookie,
     });
-    await waitForHealth(port);
-    const res = await getJson(port, `/api/conversations/${conversationId}`);
+    const e = errorBody(read.body);
+    if (read.status !== 404 || e.code !== 'NOT_FOUND') {
+      throw new Error(`expected 404 NOT_FOUND, got ${read.status} ${JSON.stringify(read.body)}`);
+    }
+    const write = await request(port, 'POST', '/api/generations', {
+      headers: authHeaders(mallory),
+      body: { conversationId, model: 'mock-model-a', content: 'let me in' },
+    });
+    if (write.status !== 404) {
+      throw new Error(`expected 404 on foreign generation, got ${write.status}`);
+    }
+    const mine = await getJson(port, `/api/conversations/${conversationId}`, {
+      Cookie: admin.cookie,
+    });
+    if (mine.status !== 200)
+      throw new Error(`admin lost access to own conversation: ${mine.status}`);
+    return 'foreign read and generation both 404';
+  });
+
+  await step('disable user via CLI → session rejected immediately', async () => {
+    const out = await runNpmWithStdin(
+      'user:status',
+      ['--username', 'mallory', '--status', 'disabled'],
+      '',
+      cliEnv,
+    );
+    if (!out.includes('now disabled')) throw new Error(`unexpected CLI output: ${out.trim()}`);
+    const res = await getJson(port, '/api/models', { Cookie: mallory.cookie });
+    if (res.status !== 401) {
+      throw new Error(`expected 401 for disabled user, got ${res.status}`);
+    }
+    return 'disabled user session rejected on next request';
+  });
+
+  await step('clean shutdown', async () => {
+    if (!child) throw new Error('server never started');
+    await stopServer(child);
+  });
+
+  await step('restart: sessions + conversation persist', async () => {
+    child = await startServer(port, dataDir, mockRef.current?.baseUrl ?? '');
+    const res = await getJson(port, `/api/conversations/${conversationId}`, {
+      Cookie: admin.cookie,
+    });
     const body = res.body as { messages?: unknown[] };
     if (res.status !== 200 || body?.messages?.length !== 2) {
       throw new Error(`expected persisted conversation after restart, got ${res.status}`);
     }
-    return 'conversation survived restart';
+    return 'conversation + admin session survived restart';
   });
 
   await step('delete conversation', async () => {
-    const res = await requestWithMethod(port, 'DELETE', `/api/conversations/${conversationId}`);
+    const res = await request(port, 'DELETE', `/api/conversations/${conversationId}`, {
+      headers: authHeaders(admin),
+    });
     if (res.status !== 204) throw new Error(`expected 204, got ${res.status}`);
-    const after = await getJson(port, `/api/conversations/${conversationId}`);
+    const after = await getJson(port, `/api/conversations/${conversationId}`, {
+      Cookie: admin.cookie,
+    });
     if (after.status !== 404) throw new Error(`expected 404 after delete, got ${after.status}`);
   });
 
-  await step('final clean shutdown', () => {
-    const c = child;
-    if (!c) throw new Error('server never started');
-    return new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('server did not exit')), 5000);
-      c.on('exit', (code) => {
-        clearTimeout(timer);
-        resolve(`exit ${code}`);
-      });
-      c.kill('SIGTERM');
-    });
+  await step('logout → server-side session invalid', async () => {
+    const out = await request(port, 'POST', '/api/auth/logout', { headers: authHeaders(admin) });
+    if (out.status !== 200) throw new Error(`logout expected 200, got ${out.status}`);
+    const after = await getJson(port, '/api/models', { Cookie: admin.cookie });
+    if (after.status !== 401) {
+      throw new Error(`expected 401 with the old cookie, got ${after.status}`);
+    }
+    return 'old session cookie is dead server-side';
+  });
+
+  await step('final clean shutdown', async () => {
+    if (!child) throw new Error('server never started');
+    await stopServer(child);
   });
 
   await mockRef.current?.close();

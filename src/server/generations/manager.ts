@@ -30,6 +30,7 @@ export interface TerminalResult {
 }
 
 export interface StartOptions {
+  ownerId?: string;
   conversationId?: string;
   generationId?: string;
   assistantMessageId?: string;
@@ -42,6 +43,7 @@ export interface StartOptions {
 
 interface GenerationRecord {
   id: string;
+  ownerId?: string;
   assistantMessageId: string;
   userMessageId?: string;
   conversationId?: string;
@@ -132,6 +134,7 @@ export class GenerationManager {
     }
     const gen: GenerationRecord = {
       id: opts.generationId ?? uuid(),
+      ownerId: opts.ownerId,
       assistantMessageId: opts.assistantMessageId ?? uuid(),
       userMessageId: opts.userMessageId,
       conversationId: opts.conversationId,
@@ -197,6 +200,32 @@ export class GenerationManager {
     return () => {
       gen.observers.delete(observer);
     };
+  }
+
+  /**
+   * Owner-scoped access (INV-15): a generation belonging to another user is
+   * indistinguishable from a missing one (null → 404 at the route).
+   */
+  snapshotFor(ownerId: string, id: string): GenerationSnapshotDTO | null {
+    const gen = this.generations.get(id);
+    if (!gen || gen.ownerId !== ownerId) return null;
+    return this.snapshot(id);
+  }
+
+  cancelFor(ownerId: string, id: string): GenerationSnapshotDTO | null {
+    const gen = this.generations.get(id);
+    if (!gen || gen.ownerId !== ownerId) return null;
+    return this.cancel(id);
+  }
+
+  attachFor(
+    ownerId: string,
+    id: string,
+    observer: (e: GenerationEvent) => void,
+  ): (() => void) | null {
+    const gen = this.generations.get(id);
+    if (!gen || gen.ownerId !== ownerId) return null;
+    return this.attach(id, observer);
   }
 
   /** Evicts terminal generations past the retention window; enforces the cap. */

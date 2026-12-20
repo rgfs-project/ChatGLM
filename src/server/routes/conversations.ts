@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { z } from 'zod';
 import type {
   ConversationDTO,
@@ -67,12 +67,15 @@ export function docToMessages(blocks: Block[]): ConversationMessageDTO[] {
   return out;
 }
 
-export function conversationsRouter(store: ConversationStore, userId: () => string): Router {
+export function conversationsRouter(
+  store: ConversationStore,
+  userId: (req: Request) => string,
+): Router {
   const router = Router();
 
-  router.get('/', async (_req, res, next) => {
+  router.get('/', async (req, res, next) => {
     try {
-      const items = await store.listFromIndex(userId());
+      const items = await store.listFromIndex(userId(req));
       const body: ConversationListDTO = {
         conversations: items.map((i): ConversationSummaryDTO => ({
           id: i.id,
@@ -94,7 +97,7 @@ export function conversationsRouter(store: ConversationStore, userId: () => stri
       const body = parseBody(createSchema, req);
       const title =
         body.title !== undefined && validateTitle(body.title).ok ? body.title : undefined;
-      const item = await store.create(userId(), title);
+      const item = await store.create(userId(req), title);
       const dto: ConversationSummaryDTO = {
         id: item.id,
         title: item.title,
@@ -112,7 +115,7 @@ export function conversationsRouter(store: ConversationStore, userId: () => stri
   router.get('/:id', async (req, res, next) => {
     try {
       const { id } = parseParams(idParam, req);
-      const r = await store.get(userId(), id);
+      const r = await store.get(userId(req), id);
       if (r.kind === 'missing') throw new AppError(ErrorCode.NOT_FOUND, 'Conversation not found');
       if (r.kind === 'malformed') {
         throw new AppError(ErrorCode.CONVERSATION_MALFORMED, 'This conversation file is corrupted');
@@ -135,7 +138,7 @@ export function conversationsRouter(store: ConversationStore, userId: () => stri
     try {
       const { id } = parseParams(idParam, req);
       const body = parseBody(renameSchema, req);
-      const doc = await store.rename(userId(), id, body.title);
+      const doc = await store.rename(userId(req), id, body.title);
       const dto: ConversationSummaryDTO = {
         id,
         title: doc.title,
@@ -153,7 +156,7 @@ export function conversationsRouter(store: ConversationStore, userId: () => stri
   router.delete('/:id', async (req, res, next) => {
     try {
       const { id } = parseParams(idParam, req);
-      const existed = await store.delete(userId(), id);
+      const existed = await store.delete(userId(req), id);
       if (!existed) throw new AppError(ErrorCode.NOT_FOUND, 'Conversation not found');
       res.status(204).end();
     } catch (err) {

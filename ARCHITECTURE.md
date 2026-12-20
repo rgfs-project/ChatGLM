@@ -6,8 +6,8 @@
 
 ## Status
 
-**Current phase**: Phase 3 — Persistent Conversations (complete)
-**Next phase**: Phase 4 — Auth and Multiuser
+**Current phase**: Phase 4 — Auth and Multiuser (complete)
+**Next phase**: Phase 5 — Providers and Models
 
 ## System Overview
 
@@ -78,7 +78,9 @@ variable with safe defaults.
 - Locks (`src/server/storage/locks.ts`): per-conversation, per-attachment,
   registry, and per-user index queues; every canonical mutation holds the
   conversation lock.
-- Identity: `LOCAL_USER_ID` (validated at boot) until Phase 4 (INV-14).
+- Identity: real accounts since Phase 4 — every conversation and index lives
+  under `data/<session.userId>/`; `LOCAL_USER_ID` remains only for
+  `--adopt-local-data` (INV-14).
 - Malformed conversations: never repaired or modified; listed `malformed: true`;
   GET/PATCH → `CONVERSATION_MALFORMED`; DELETE allowed (INV-10).
 - Prompt assembly (`src/server/storage/prompt.ts`): server-side from canonical
@@ -115,7 +117,48 @@ event ids. Events: `snapshot`, `delta` (`content`/`reasoning` separate),
 
 ## Authentication & Authorization
 
-**Status**: N/A until Phase 4.
+**Status**: Phase 4.
+
+- **Accounts** — `data/<user-uuid>/user.json` is the canonical account record
+  (username, argon2id `passwordHash`, `role`, `status`, timestamps).
+  `_system/users.index.json` is a derived username → id map, rebuilt at
+  startup when missing or dirty. Usernames: 3–32 chars of `[a-z0-9_.-]`,
+  case-insensitively unique under the registry lock. `REGISTRATION_MODE`
+  (`closed` default) gates `POST /api/auth/register` → `REGISTRATION_CLOSED`.
+- **CLI** — `npm run user:create -- --username <name> [--admin]
+  [--adopt-local-data]` (password via stdin/interactive prompt, never argv);
+  `npm run user:status -- --username <name> --status <active|disabled>` for
+  lockouts until the admin UI (Phase 9).
+- **Sessions** — `src/server/auth/sessions.ts`: random 256-bit tokens, only
+  SHA-256 hashes at rest (`data/_system/sessions/`), one file per session;
+  survive restart. Cookie `chatglm_session`: `HttpOnly`, `SameSite=Lax`,
+  `Path=/`, `Secure` in production. Idle (`SESSION_IDLE_TTL`) + absolute
+  (`SESSION_ABSOLUTE_TTL`) expiry; rotation on login; server-side logout;
+  expired-session cleanup on access.
+- **Identity** — `requireAuth` (`src/server/auth/middleware.ts`) on every
+  non-public route (public: health, login, register, session status). The
+  user record is reloaded on every authenticated request, so status/role
+  changes apply on the very next request (INV-17). The user-directory segment
+  comes only from `session.userId`; no route reads identity from the request
+  (INV-14).
+- **Ownership** — enforced at the service boundary: store/service functions
+  take `userId` as a required argument; `GenerationManager` exposes
+  `snapshotFor`/`attachFor`/`cancelFor` keyed by owner. Cross-user access →
+  `404 NOT_FOUND`, never `403` (INV-15).
+- **CSRF** — synchronizer token returned by login/session status, required as
+  `X-CSRF-Token` on every non-GET/HEAD/OPTIONS authenticated route (INV-16);
+  same-origin check (`Origin` / `Sec-Fetch-Site`) on login and register.
+- **Rate limiting** (INV-29) — `src/server/auth/rateLimit.ts` fixed windows:
+  login 5 / 15 min / IP + per username; register 3 / h / IP; password change
+  3 / h / user. `429 RATE_LIMITED` with `Retry-After`. (Generations, uploads,
+  and admin limits arrive in Phase 12.)
+
+### Auth routes
+
+`POST /api/auth/login` · `POST /api/auth/register` ·
+`GET /api/auth/session` · `POST /api/auth/logout` ·
+`POST /api/auth/password` (change own password: requires current; revokes all
+other sessions).
 
 ## Provider Architecture
 
@@ -124,7 +167,9 @@ event ids. Events: `snapshot`, `delta` (`content`/`reasoning` separate),
 ## Security
 
 **Status**: Basic hardening present (no `x-powered-by`, JSON body limits,
-error-leak prevention). Full security pass in Phase 12.
+error-leak prevention) plus Phase 4 auth hardening (argon2id, hashed session
+tokens, CSRF, same-origin checks, auth rate limits). Full security pass in
+Phase 12.
 
 ## Invariant Register
 
@@ -147,9 +192,9 @@ name the invariant id in their title.
 | INV-12 | No request-controlled paths; all inside DATA_DIR | 3 | `storage/paths.ts` (validated UUIDs; containment asserts) | `src/server/storage/store.test.ts` |
 | INV-13 | At most one non-terminal generation per conversation | 3 | `generations/manager.ts` (activeByConversation) + route lock | `src/server/integration.test.ts` |
 | INV-14 | Identity from server-side state only | 3 | `config.ts` LOCAL_USER_ID (server-side config only) | `src/server/storage/store.test.ts` |
-| INV-15 | Cross-user access → 404 | 4 | Pending | Pending |
-| INV-16 | CSRF token on state-changing routes | 4 | Pending | Pending |
-| INV-17 | Privilege reduction revokes sessions | 4 | Pending | Pending |
+| INV-15 | Cross-user access → 404 | 4 | `auth/middleware.ts` + userId at the service boundary; `generations/manager.ts` snapshotFor/attachFor/cancelFor | `src/server/auth.test.ts` |
+| INV-16 | CSRF token on state-changing routes | 4 | `auth/middleware.ts` requireCsrf (global on mutations) + requireSameOrigin (login/register) | `src/server/auth.test.ts` |
+| INV-17 | Privilege reduction revokes sessions | 4 | `auth/routes.ts` password change → `sessions.revokeAllForUser`; middleware reloads the user record per request | `src/server/auth.test.ts` |
 | INV-18 | Only validated (providerId, modelId) sent to provider | 5 | Pending | Pending |
 | INV-19 | SSRF validation on every provider request | 5 | Pending | Pending |
 | INV-20 | SSE replay never silently skips; resync on gap | 6 | Pending | Pending |
@@ -161,7 +206,7 @@ name the invariant id in their title.
 | INV-26 | Always at least one active admin | 9 | Pending | Pending |
 | INV-27 | Attachment bytes never served as executable | 11 | Pending | Pending |
 | INV-28 | Attachment paths never derive from filename | 11 | Pending | Pending |
-| INV-29 | Auth endpoints are rate-limited | 4 | Pending | Pending |
+| INV-29 | Auth endpoints are rate-limited | 4 | `auth/rateLimit.ts` fixed windows wired in `auth/routes.ts` | `src/server/auth.test.ts` |
 | INV-30 | Focus is managed on route/overlay changes | 7 | Pending | Pending |
 | INV-31 | Reduced motion fully stops non-essential animation | 6 | Pending | Pending |
 | INV-32 | No one-or-two-frame flash states on load | 14 | Pending | Pending |
@@ -171,4 +216,4 @@ name the invariant id in their title.
 Phase reports are delivered at the end of each phase per contracts §10 and
 stored in the git history (commit messages and tags).
 
-**Status**: Phase 1 complete.
+**Status**: Phases 1–4 complete.

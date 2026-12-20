@@ -19,68 +19,87 @@ function mockFetch(handler: (input: RequestInfo | URL, init?: RequestInit) => Pr
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-describe('App (Phase 3 shell)', () => {
-  it('loads models and conversations, renders the empty state', async () => {
+const AUTHED_SESSION = {
+  authenticated: true,
+  user: { id: 'u1', username: 'alice', role: 'user' as const, status: 'active' },
+  csrfToken: 'csrf-1',
+};
+
+describe('App auth gate', () => {
+  it('renders the neutral frame while auth is unknown — no sign-in flash', async () => {
+    let resolveSession: (v: Response) => void = () => {};
+    const gate = new Promise<Response>((r) => (resolveSession = r));
     mockFetch(async (input) => {
-      if (String(input) === '/api/models') return json({ models: ['model-a', 'model-b'] });
-      if (String(input) === '/api/conversations') return json({ conversations: [] });
+      if (String(input) === '/api/auth/session') return gate;
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+    const { container } = render(<App />);
+    // While unknown: empty shell, no login form, no brand text yet.
+    expect(screen.queryByRole('button', { name: /log in/i })).toBeNull();
+    expect(container.querySelector('.app-shell')).toBeTruthy();
+    resolveSession(json({ authenticated: false }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /log in/i })).toBeTruthy();
+    });
+  });
+
+  it('shows the login screen when unauthenticated', async () => {
+    mockFetch(async (input) => {
+      if (String(input) === '/api/auth/session') return json({ authenticated: false });
       throw new Error(`unexpected fetch: ${String(input)}`);
     });
     render(<App />);
     await waitFor(() => {
-      expect((screen.getByLabelText('Model') as HTMLSelectElement).value).toBe('model-a');
-    });
-    expect(screen.getByText(/no conversations yet/i)).toBeTruthy();
-    expect(screen.getByText(/where should we begin/i)).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'New conversation' })).toBeTruthy();
-  });
-
-  it('shows an error hint when models fail to load', async () => {
-    mockFetch(async () => new Response('nope', { status: 502 }));
-    render(<App />);
-    await waitFor(() => {
-      expect(screen.getByText(/could not load/i)).toBeTruthy();
+      expect(screen.getByLabelText(/username/i)).toBeTruthy();
+      expect(screen.getByLabelText(/password/i)).toBeTruthy();
+      expect(screen.getByRole('button', { name: /log in/i })).toBeTruthy();
     });
   });
 
-  it('lists conversations and opens one on click', async () => {
+  it('renders the chat shell when authenticated', async () => {
     mockFetch(async (input) => {
       const url = String(input);
+      if (url === '/api/auth/session') return json(AUTHED_SESSION);
       if (url === '/api/models') return json({ models: ['m1'] });
-      if (url === '/api/conversations')
-        return json({
-          conversations: [
-            {
-              id: '11111111-1111-1111-1111-111111111111',
-              title: 'Trip planning',
-              createdAt: '2026-01-01T00:00:00.000Z',
-              updatedAt: '2026-01-01T00:00:00.000Z',
-              messageCount: 2,
-              malformed: false,
-            },
-          ],
-        });
-      if (url.startsWith('/api/conversations/11111111')) {
-        return json({
-          id: '11111111-1111-1111-1111-111111111111',
-          title: 'Trip planning',
-          createdAt: '2026-01-01T00:00:00.000Z',
-          updatedAt: '2026-01-01T00:00:00.000Z',
-          malformed: false,
-          messages: [
-            { id: 'u1', role: 'user', content: 'hello' },
-            { id: 'a1', role: 'assistant', content: 'world', status: 'complete' },
-          ],
-        });
+      if (url === '/api/conversations') return json({ conversations: [] });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('alice')).toBeTruthy();
+      expect(screen.getByText(/no conversations yet/i)).toBeTruthy();
+      expect(screen.getByText(/where should we begin/i)).toBeTruthy();
+    });
+  });
+
+  it('shows the register form from the link, and a closed-server error inline', async () => {
+    mockFetch(async (input) => {
+      const url = String(input);
+      if (url === '/api/auth/session') return json({ authenticated: false });
+      if (url === '/api/auth/register') {
+        return json(
+          { error: { code: 'REGISTRATION_CLOSED', message: 'Registration is closed' } },
+          403,
+        );
       }
       throw new Error(`unexpected fetch: ${url}`);
     });
     render(<App />);
-    const btn = await screen.findByText('Trip planning');
-    btn.click();
     await waitFor(() => {
-      expect(screen.getByText('hello')).toBeTruthy();
-      expect(screen.getByText('world')).toBeTruthy();
+      expect(screen.getByRole('button', { name: /create an account/i })).toBeTruthy();
+    });
+    screen.getByRole('button', { name: /create an account/i }).click();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /create account/i })).toBeTruthy();
+    });
+    // Submit the register form with valid-shaped values.
+    const form = document.querySelector('form');
+    expect(form).toBeTruthy();
+    (screen.getByLabelText(/username/i) as HTMLInputElement).value = 'newuser';
+    (screen.getByLabelText(/password/i) as HTMLInputElement).value = 'password-123';
+    form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toMatch(/registration is closed/i);
     });
   });
 });

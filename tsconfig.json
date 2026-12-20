@@ -1,5 +1,10 @@
 {
   "files": [],
+  "compilerOptions": {
+    "paths": {
+      "@shared/*": ["./src/shared/*"]
+    }
+  },
   "references": [
     { "path": "./tsconfig.client.json" },
     { "path": "./tsconfig.server.json" },

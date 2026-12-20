@@ -1,5 +1,9 @@
-import express, { type ErrorRequestHandler, type Request, type Response } from 'express';
-import type { RequestHandler } from 'express';
+import express, {
+  type ErrorRequestHandler,
+  type Request,
+  type RequestHandler,
+  type Response,
+} from 'express';
 import { ErrorCode } from '@shared/errors.js';
 import type { Config } from './config.js';
 import { AppError } from './errors.js';
@@ -11,6 +15,20 @@ import type { ChatProvider } from './providers/types.js';
 import { generationsRouter } from './generations/routes.js';
 import type { GenerationRouteDeps } from './generations/routes.js';
 import type { ConversationStore } from './storage/conversations.js';
+import { authRouter } from './auth/routes.js';
+import type { UserStore } from './auth/users.js';
+import type { SessionStore } from './auth/sessions.js';
+import { requireAuth, requireCsrf } from './auth/middleware.js';
+import { createLogger } from './logger.js';
+import type { RateLimiter } from './auth/rateLimit.js';
+
+export interface AuthDeps {
+  users: UserStore;
+  sessions: SessionStore;
+  loginLimiter: RateLimiter;
+  registerLimiter: RateLimiter;
+  passwordLimiter: RateLimiter;
+}
 
 export interface CreateAppOptions {
   config: Config;
@@ -19,8 +37,13 @@ export interface CreateAppOptions {
   provider?: ChatProvider | null;
   generations?: GenerationRouteDeps | null;
   store?: ConversationStore | null;
-  /** Resolves the acting user id (config in Phase 3, session in Phase 4). */
-  userId?: () => string;
+  /**
+   * Phase 4+: when present, every route except health/auth is
+   * session-protected and CSRF-protected; identity comes from the session.
+   */
+  auth?: AuthDeps | null;
+  /** Resolves the acting user id (pre-auth fallback; overridden by auth). */
+  userId?: (req: Request) => string;
 }
 
 /**
@@ -33,20 +56,65 @@ function errorBody(code: ErrorCode, message: string, details?: Record<string, un
 }
 
 export function createApp(options: CreateAppOptions) {
-  const { config, logger, provider, generations, store } = options;
+  const { config, logger, provider, generations, store, auth } = options;
   const app = express();
 
   app.disable('x-powered-by');
   app.use(express.json({ limit: options.jsonLimit ?? '1mb' }) as RequestHandler);
 
+  const userIdFor = options.userId ?? (() => '00000000-0000-0000-0000-000000000000');
+
+  // ---- Public routes: health + auth (login/register/session status)
   app.use('/api', healthRouter(config));
-  app.use('/api/models', modelsRouter(provider ?? null));
-  const userId = options.userId ?? (() => '00000000-0000-0000-0000-000000000000');
-  if (store) {
-    app.use('/api/conversations', conversationsRouter(store, userId));
+  if (auth) {
+    app.use(
+      '/api/auth',
+      authRouter({
+        config,
+        users: auth.users,
+        sessions: auth.sessions,
+        loginLimiter: auth.loginLimiter,
+        registerLimiter: auth.registerLimiter,
+        passwordLimiter: auth.passwordLimiter,
+        logger: logger ?? createLogger('error'),
+      }),
+    );
   }
-  if (generations) {
-    app.use('/api/generations', generationsRouter(generations));
+
+  // ---- Protected routes (Phase 4+): session + CSRF.
+  if (auth) {
+    const authn = requireAuth(auth.sessions, auth.users);
+    const guard = [authn, requireCsrf] as RequestHandler[];
+
+    if (provider) {
+      app.use('/api/models', authn, modelsRouter(provider));
+    }
+    if (store) {
+      app.use(
+        '/api/conversations',
+        ...guard,
+        conversationsRouter(store, (req) => req.auth!.userId),
+      );
+    }
+    if (generations) {
+      const genDeps = {
+        ...generations,
+        userId: (req: Request) => req.auth!.userId,
+      };
+      app.use('/api/generations', ...guard, generationsRouter(genDeps));
+    }
+  } else {
+    // Pre-auth composition (Phase 2/3 tests): identity from the fallback.
+    app.use('/api/models', modelsRouter(provider ?? null));
+    if (store) {
+      app.use(
+        '/api/conversations',
+        conversationsRouter(store, (req) => userIdFor(req)),
+      );
+    }
+    if (generations) {
+      app.use('/api/generations', generationsRouter(generations));
+    }
   }
 
   // Unknown route → canonical 404 (never a stack-bearing Express default).
@@ -57,7 +125,18 @@ export function createApp(options: CreateAppOptions) {
   // Express 5 native async error handling: everything lands here.
   const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     if (err instanceof AppError) {
-      res.status(err.status).json(err.toBody());
+      const headers: Record<string, string> = {};
+      const retryAfterMs = err.details?.['retryAfterMs'];
+      if (err.code === ErrorCode.RATE_LIMITED && typeof retryAfterMs === 'number') {
+        headers['Retry-After'] = String(Math.max(1, Math.ceil(retryAfterMs / 1000)));
+      }
+      // Strip retryAfterMs from the response body (it is a transport detail).
+      const { retryAfterMs: _drop, ...details } = err.details ?? {};
+      void _drop;
+      const body = Object.keys(details).length
+        ? { error: { code: err.code, message: err.message, details } }
+        : { error: { code: err.code, message: err.message } };
+      res.status(err.status).set(headers).json(body);
       return;
     }
     // Invalid identifiers rejected by the path module (INV-12) never leak.

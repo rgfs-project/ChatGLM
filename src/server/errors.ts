@@ -14,6 +14,12 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   [ErrorCode.CONVERSATION_MALFORMED]: 422,
   [ErrorCode.GENERATION_IN_PROGRESS]: 409,
   [ErrorCode.CONTEXT_TOO_LARGE]: 422,
+  [ErrorCode.UNAUTHENTICATED]: 401,
+  [ErrorCode.FORBIDDEN]: 403,
+  [ErrorCode.CSRF_INVALID]: 403,
+  [ErrorCode.CONFLICT]: 409,
+  [ErrorCode.REGISTRATION_CLOSED]: 403,
+  [ErrorCode.RATE_LIMITED]: 429,
 };
 
 /**

@@ -257,3 +257,95 @@ body {
 .composer .stop-btn {
   background: #b02020;
 }
+
+/* Auth screens (Phase 4) */
+.auth-page {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.auth-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(360px, 100%);
+  background: #f4f4f4;
+  border-radius: 16px;
+  padding: 24px;
+}
+
+.auth-card h1,
+.auth-card h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.auth-hint {
+  color: #666666;
+  font-size: 12px;
+  margin: 0;
+}
+
+.auth-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: #444444;
+}
+
+.auth-card input {
+  height: 36px;
+  border-radius: 8px;
+  border: none;
+  background: #ffffff;
+  padding: 0 10px;
+  font: inherit;
+}
+
+.auth-card button {
+  height: 36px;
+  border-radius: 18px;
+  border: none;
+  background: #1a1a1a;
+  color: #ffffff;
+  cursor: pointer;
+  font: inherit;
+}
+
+.auth-card button:disabled {
+  background: #cccccc;
+  cursor: default;
+}
+
+.link-btn {
+  border: none !important;
+  background: transparent !important;
+  color: #555555 !important;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px !important;
+  padding: 4px 0 !important;
+  text-align: left;
+}
+
+.user-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: 1px solid #e4e4e4;
+  padding-top: 8px;
+}
+
+.user-name {
+  font-size: 13px;
+  font-weight: 600;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

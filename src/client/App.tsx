@@ -4,6 +4,9 @@ import type {
   ConversationSummaryDTO,
   GenerationState,
 } from '@shared/types.js';
+import { api, ApiError, fetchSession } from './api.js';
+import type { SessionUser } from './Auth.js';
+import { ChangePasswordScreen, LoginScreen } from './Auth.js';
 
 interface LiveGeneration {
   id: string;
@@ -19,20 +22,12 @@ function isTerminal(state: GenerationState): boolean {
   );
 }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-    throw new Error(body?.error?.message ?? `Request failed (${res.status})`);
-  }
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
-}
+type AuthState =
+  { kind: 'unknown' } | { kind: 'unauthenticated' } | { kind: 'authenticated'; user: SessionUser };
 
 export function App() {
+  const [auth, setAuth] = useState<AuthState>({ kind: 'unknown' });
+  const [showChangePassword, setShowChangePassword] = useState(false);
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState('');
   const [conversations, setConversations] = useState<ConversationSummaryDTO[]>([]);
@@ -46,25 +41,49 @@ export function App() {
   const refreshConversations = () => {
     api<{ conversations: ConversationSummaryDTO[] }>('/api/conversations')
       .then((b) => setConversations(b.conversations))
-      .catch(() => setError('Could not load conversations.'));
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Request failed'));
   };
 
   useEffect(() => {
+    // Resolve auth before rendering anything auth-dependent (no flash).
+    fetchSession()
+      .then((s) => {
+        if (s.authenticated && s.user) setAuth({ kind: 'authenticated', user: s.user });
+        else setAuth({ kind: 'unauthenticated' });
+      })
+      .catch(() => setAuth({ kind: 'unauthenticated' }));
+    return () => esRef.current?.close();
+  }, []);
+
+  useEffect(() => {
+    if (auth.kind !== 'authenticated') return;
     api<{ models: string[] }>('/api/models')
       .then((b) => {
         setModels(b.models);
         setModel((m) => m || b.models[0] || '');
       })
-      .catch(() => setError('Could not load models. Is the server running?'));
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Request failed'));
     refreshConversations();
-    return () => esRef.current?.close();
-  }, []);
+  }, [auth.kind]);
+
+  const handleUnauthenticated = () => {
+    setAuth({ kind: 'unauthenticated' });
+    setActiveId(null);
+    setMessages([]);
+    setConversations([]);
+  };
+
+  const wrap = <T,>(p: Promise<T>): Promise<T> =>
+    p.catch((err: unknown) => {
+      if (err instanceof ApiError && err.isUnauthenticated) handleUnauthenticated();
+      throw err;
+    });
 
   const openConversation = (id: string) => {
     esRef.current?.close();
     esRef.current = null;
     setLive(null);
-    api<{ messages: ConversationMessageDTO[] }>(`/api/conversations/${id}`)
+    wrap(api<{ messages: ConversationMessageDTO[] }>(`/api/conversations/${id}`))
       .then((b) => {
         setMessages(b.messages);
         setActiveId(id);
@@ -74,7 +93,7 @@ export function App() {
   };
 
   const newConversation = () => {
-    api<ConversationSummaryDTO>('/api/conversations', { method: 'POST', body: '{}' })
+    wrap(api<ConversationSummaryDTO>('/api/conversations', { method: 'POST', body: '{}' }))
       .then((c) => {
         refreshConversations();
         openConversation(c.id);
@@ -88,14 +107,16 @@ export function App() {
       conversations.find((c) => c.id === id)?.title,
     );
     if (!title) return;
-    api<never>(`/api/conversations/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) })
+    wrap(
+      api<never>(`/api/conversations/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
+    )
       .then(() => refreshConversations())
       .catch((e: Error) => setError(e.message));
   };
 
   const deleteConversation = (id: string) => {
     if (!window.confirm('Delete this conversation? This cannot be undone.')) return;
-    api<never>(`/api/conversations/${id}`, { method: 'DELETE' })
+    wrap(api<never>(`/api/conversations/${id}`, { method: 'DELETE' }))
       .then(() => {
         if (activeId === id) {
           setActiveId(null);
@@ -106,18 +127,25 @@ export function App() {
       .catch((e: Error) => setError(e.message));
   };
 
+  const logout = () => {
+    wrap(api<{ ok: boolean }>('/api/auth/logout', { method: 'POST' })).then(() => {
+      handleUnauthenticated();
+    });
+  };
+
   const send = () => {
     const text = input.trim();
     if (!text || !model || !activeId || live) return;
     setInput('');
     setError('');
-    // Optimistic user message; replaced by server state on reload.
     setMessages((ms) => [...ms, { id: `tmp-${Date.now()}`, role: 'user', content: text }]);
     setLive({ id: 'pending', state: 'pending', content: '', reasoning: '' });
-    api<{ generationId: string; assistantMessageId: string }>('/api/generations', {
-      method: 'POST',
-      body: JSON.stringify({ conversationId: activeId, model, content: text }),
-    })
+    wrap(
+      api<{ generationId: string; assistantMessageId: string }>('/api/generations', {
+        method: 'POST',
+        body: JSON.stringify({ conversationId: activeId, model, content: text }),
+      }),
+    )
       .then(({ generationId }) => {
         setLive({ id: generationId, state: 'pending', content: '', reasoning: '' });
         const es = new EventSource(`/api/generations/${generationId}/stream`);
@@ -155,7 +183,6 @@ export function App() {
           esRef.current = null;
           setLive((prev) => (prev ? { ...prev, state: d.state, error: d.error } : null));
           refreshConversations();
-          // Reload the conversation to see persisted messages.
           if (activeId) openConversation(activeId);
         });
         es.onerror = () => {
@@ -175,6 +202,20 @@ export function App() {
     if (!live || live.id === 'pending') return;
     fetch(`/api/generations/${live.id}/cancel`, { method: 'POST' }).catch(() => {});
   };
+
+  if (auth.kind === 'unknown') {
+    // Neutral frame only: never flash sign-in or app UI while resolving.
+    return (
+      <main className="app-shell" aria-busy="true">
+        <aside className="sidebar" />
+        <section className="chat-pane" />
+      </main>
+    );
+  }
+
+  if (auth.kind === 'unauthenticated') {
+    return <LoginScreen onAuthenticated={(user) => setAuth({ kind: 'authenticated', user })} />;
+  }
 
   const generating = live !== null && !isTerminal(live.state);
 
@@ -211,6 +252,23 @@ export function App() {
           ))}
         </ul>
         {conversations.length === 0 && <p className="muted">No conversations yet.</p>}
+        <div className="user-footer">
+          {showChangePassword ? (
+            <ChangePasswordScreen onDone={() => setShowChangePassword(false)} />
+          ) : (
+            <>
+              <span className="user-name" title={auth.user.username}>
+                {auth.user.username}
+              </span>
+              <button className="link-btn" onClick={() => setShowChangePassword(true)}>
+                Change password
+              </button>
+              <button className="link-btn" onClick={logout}>
+                Log out
+              </button>
+            </>
+          )}
+        </div>
       </aside>
       <section className="chat-pane">
         <div className="transcript" aria-live="polite">

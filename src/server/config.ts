@@ -23,6 +23,10 @@ const ConfigSchema = z.object({
     .string()
     .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
     .default('00000000-0000-0000-0000-000000000000'),
+  // Phase 4: authentication
+  REGISTRATION_MODE: z.enum(['closed', 'open']).default('closed'),
+  SESSION_ABSOLUTE_TTL: z.coerce.number().int().min(60000).default(604800000),
+  SESSION_IDLE_TTL: z.coerce.number().int().min(60000).default(86400000),
 });
 
 export type Config = z.infer<typeof ConfigSchema> & {

@@ -27,8 +27,8 @@ function sse(res: Response, id: number, event: string, data: unknown): void {
 export interface GenerationRouteDeps {
   manager: GenerationManager;
   store: ConversationStore;
-  /** Resolves the acting user id (config in Phase 3, session in Phase 4). */
-  userId: () => string;
+  /** Resolves the acting user id (session in Phase 4+). */
+  userId: (req: Request) => string;
   contextTokens: number;
   reservedOutputTokens: number;
   /** Provider/model attribution recorded on assistant blocks (informational). */
@@ -42,7 +42,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
   router.post('/', async (req, res, next) => {
     try {
       const body = parseBody(startSchema, req);
-      const userId = deps.userId();
+      const userId = deps.userId(req);
       const { conversationId, model, content } = body;
 
       // Everything below runs under the conversation lock: parse →
@@ -78,6 +78,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
           content,
         });
         deps.manager.start({
+          ownerId: userId,
           conversationId,
           generationId,
           assistantMessageId,
@@ -125,7 +126,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
   router.get('/:id', (req, res, next) => {
     try {
       const { id } = parseParams(idParam, req);
-      const snap = deps.manager.snapshot(id);
+      const snap = deps.manager.snapshotFor(deps.userId(req), id);
       if (!snap) throw new AppError(ErrorCode.GENERATION_NOT_FOUND, 'Generation not found');
       res.json(snap satisfies GenerationSnapshotDTO);
     } catch (err) {
@@ -136,7 +137,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
   router.post('/:id/cancel', (req, res, next) => {
     try {
       const { id } = parseParams(idParam, req);
-      const snap = deps.manager.cancel(id);
+      const snap = deps.manager.cancelFor(deps.userId(req), id);
       if (!snap) throw new AppError(ErrorCode.GENERATION_NOT_FOUND, 'Generation not found');
       res.json(snap satisfies GenerationSnapshotDTO);
     } catch (err) {
@@ -153,6 +154,15 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
       return;
     }
     const id = parsed.data.id;
+    // Ownership (INV-15): another user's generation is a 404.
+    const ownerId = deps.userId(req);
+    const owned = deps.manager.snapshotFor(ownerId, id);
+    if (!owned) {
+      res
+        .status(404)
+        .json({ error: { code: ErrorCode.GENERATION_NOT_FOUND, message: 'Generation not found' } });
+      return;
+    }
 
     // Attach and read the snapshot synchronously in the same macrotask: no
     // event can be emitted in between, so the client sees the snapshot and
@@ -162,7 +172,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
     let heartbeat: ReturnType<typeof setInterval> | null = null;
     // Late-bound: assigned once the generation is known to exist.
     let endStream: () => void = () => {};
-    const unsub = deps.manager.attach(id, (e) => {
+    const unsub = deps.manager.attachFor(ownerId, id, (e) => {
       if (!live) {
         buffered.push(e);
         return;
@@ -170,7 +180,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
       sse(res, e.seq, e.event, e.data);
       if (e.event === 'done') endStream();
     });
-    const snap = deps.manager.snapshot(id);
+    const snap = deps.manager.snapshotFor(ownerId, id);
     if (!snap || !unsub) {
       unsub?.();
       res

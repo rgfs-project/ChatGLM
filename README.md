@@ -36,6 +36,29 @@ npm run dev
 - `npm run verify` — build + real-server smoke verification
 - `npm run typecheck` / `npm run lint` / `npm run format:check` — quality gates
 
+## First Admin & Users
+
+Registration is closed by default (`REGISTRATION_MODE=closed`). Create the first
+admin from the command line — the password is read from stdin, never from
+argv:
+
+```bash
+npm run user:create -- --username admin --admin < password.txt
+# or interactively:
+npm run user:create -- --username admin --admin
+```
+
+Then log in at the app. More users:
+
+```bash
+npm run user:create -- --username alice                # regular user
+npm run user:create -- --username bob --adopt-local-data  # adopt legacy LOCAL_USER_ID data
+npm run user:status -- --username alice --status disabled  # lockout until the admin UI exists
+```
+
+To allow open self-registration, set `REGISTRATION_MODE=open` in `.env` (the
+default is `closed`; each new registrant gets their own empty data directory).
+
 ## Data Storage
 
 All persistent state lives under `data/`. Back up the entire directory; `index/` and `users.index.json` are derived and rebuildable. Single-process deployment only: no multi-host coordination is supported.
