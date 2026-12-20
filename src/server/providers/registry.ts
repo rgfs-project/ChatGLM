@@ -30,7 +30,7 @@ import { validateProviderUrl, type ProviderUrlPolicy, type Resolver } from './ss
 
 const idSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 
-const providerConfigSchema = z.strictObject({
+export const providerConfigSchema = z.strictObject({
   id: idSchema,
   name: z.string().min(1).max(100),
   kind: z.literal('openai-compatible'),
@@ -218,6 +218,106 @@ export class ProviderRegistry {
       resolver: this.resolver,
     });
     return base;
+  }
+
+  /* ---------- Phase 9: admin operations (INV-25: secrets write-only) ---------- */
+
+  /** Admin view of one provider: config minus the secret; hasApiKey only. */
+  adminList(): Array<
+    ProviderInfoDTO & {
+      baseUrl: string;
+      hasApiKey: boolean;
+      timeoutMs?: number;
+      stale: boolean;
+      disabledReason?: string;
+    }
+  > {
+    return [...this.entries.values()].map((e) => ({
+      ...this.listInfos().find((i) => i.id === e.config.id)!,
+      baseUrl: e.config.baseUrl,
+      hasApiKey: e.config.apiKey !== undefined,
+      ...(e.config.timeoutMs !== undefined ? { timeoutMs: e.config.timeoutMs } : {}),
+      stale: e.stale,
+      ...(e.disabledReason !== undefined ? { disabledReason: e.disabledReason } : {}),
+    }));
+  }
+
+  /** Persists the current entries canonically (atomic; contracts §8). */
+  private async persist(): Promise<void> {
+    const providers = [...this.entries.values()].map((e) => e.config);
+    await atomicWrite(
+      this.paths.systemPath('providers.json'),
+      JSON.stringify({ providers }, null, 2),
+    );
+  }
+
+  /**
+   * Adds or fully replaces one provider. The config must already be schema-
+   * valid; SSRF is re-validated HERE and a violation rejects the write
+   * (INV-19) — admin edits never produce a silently-disabled entry.
+   */
+  async upsert(config: ProviderConfig): Promise<void> {
+    validateProviderUrl(config.baseUrl, this.policy); // throws on violation
+    const entry = this.buildEntry(config, new Map());
+    if (entry === null || entry.status === 'disabled' || entry.provider === null) {
+      throw new Error('provider could not be constructed');
+    }
+    this.entries.set(config.id, entry);
+    await this.persist();
+  }
+
+  /** Edits the non-secret fields; the apiKey patch is applied separately. */
+  async patchConfig(
+    id: string,
+    patch: {
+      name?: string;
+      baseUrl?: string;
+      timeoutMs?: number;
+      capabilities?: { vision?: boolean; reasoning?: boolean };
+      contextTokens?: number;
+    },
+    apiKey: { type: 'keep' } | { type: 'replace'; key: string } | { type: 'clear' },
+  ): Promise<void> {
+    const current = this.entries.get(id);
+    if (!current) throw new Error('provider not found');
+    const next: ProviderConfig = {
+      ...current.config,
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.baseUrl !== undefined ? { baseUrl: patch.baseUrl } : {}),
+      ...(patch.timeoutMs !== undefined ? { timeoutMs: patch.timeoutMs } : {}),
+      ...(patch.capabilities !== undefined ? { capabilities: patch.capabilities } : {}),
+      ...(patch.contextTokens !== undefined ? { contextTokens: patch.contextTokens } : {}),
+    };
+    if (apiKey.type === 'replace') next.apiKey = apiKey.key;
+    if (apiKey.type === 'clear') delete next.apiKey;
+    await this.upsert(next); // full SSRF re-validation + persist
+  }
+
+  /** Removes a provider entirely. Returns false when the id is unknown. */
+  async remove(id: string): Promise<boolean> {
+    if (!this.entries.has(id)) return false;
+    this.entries.delete(id);
+    await this.persist();
+    return true;
+  }
+
+  /**
+   * Connection test through the same guarded client (INV-19: pinned
+   * transport, no redirects). Normalized outcome only — never upstream
+   * bodies (INV-04).
+   */
+  async testConnection(
+    id: string,
+  ): Promise<{ ok: true; models: number } | { ok: false; error: string }> {
+    const entry = this.entries.get(id);
+    if (!entry || entry.provider === null) return { ok: false, error: 'Provider not found' };
+    try {
+      const models = await entry.provider.listModels();
+      return { ok: true, models: models.length };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Connection failed';
+      return { ok: false, error: message };
+    }
   }
 
   listInfos(): ProviderInfoDTO[] {

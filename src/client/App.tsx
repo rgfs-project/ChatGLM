@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LogOut,
   MessageSquare,
+  ShieldCheck,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -26,6 +27,7 @@ import {
   cancelIntentPrefetch,
 } from './resource.js';
 import { ErrorBoundary } from './ErrorBoundary.js';
+import { AdminPanel, type AdminView } from './AdminPanel.js';
 import type { SessionUser } from './Auth.js';
 import { ChangePasswordScreen, LoginScreen } from './Auth.js';
 import { Modal } from './Modal.js';
@@ -70,6 +72,9 @@ type AuthState =
 export function App() {
   const [auth, setAuth] = useState<AuthState>({ kind: 'unknown' });
   const [showChangePassword, setShowChangePassword] = useState(false);
+  // Phase 9: the admin section lives in the same shell; leaving it returns
+  // to the conversation (and vice versa) without losing state.
+  const [adminView, setAdminView] = useState<AdminView | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [live, setLive] = useState<LiveGeneration | null>(null);
@@ -92,9 +97,10 @@ export function App() {
   // layer (auth moves to unauthenticated); painted data is dropped with the
   // path going null so a different user can never see it.
   const unauthenticated = auth.kind === 'unauthenticated';
-  const modelsRes = useResource<{ groups: ModelGroupDTO[] }>(
-    unauthenticated ? null : '/api/models',
-  );
+  const modelsRes = useResource<{
+    groups: ModelGroupDTO[];
+    defaultModel?: { providerId: string; modelId: string } | null;
+  }>(unauthenticated ? null : '/api/models');
   const conversationsRes = useResource<{ conversations: ConversationSummaryDTO[] }>(
     unauthenticated ? null : '/api/conversations',
   );
@@ -126,12 +132,21 @@ export function App() {
     ) {
       return lastModel;
     }
+    const configured = modelsRes.data?.defaultModel;
+    if (
+      configured &&
+      groups.some(
+        (g) => g.providerId === configured.providerId && g.models.includes(configured.modelId),
+      )
+    ) {
+      return { providerId: configured.providerId, model: configured.modelId };
+    }
     const firstAvailable = groups.find((g) => g.status === 'available');
     const firstModel = firstAvailable?.models[0];
     return firstAvailable && firstModel
       ? { providerId: firstAvailable.providerId, model: firstModel }
       : null;
-  }, [activeId, modelByConversation, lastModel, groups]);
+  }, [activeId, modelByConversation, lastModel, groups, modelsRes.data]);
 
   const selectModel = useCallback(
     (s: ModelSelection) => {
@@ -527,6 +542,7 @@ export function App() {
                         }
                         onPointerLeave={(e) => cancelIntentPrefetch(e.currentTarget)}
                         onClick={() => {
+                          setAdminView(null);
                           openConversation(c.id);
                           focusMain();
                         }}
@@ -576,6 +592,18 @@ export function App() {
               </nav>
             </div>
             <div className="sidebar-foot">
+              {auth.user.role === 'admin' && !showChangePassword && (
+                <button
+                  className="user-chip"
+                  aria-label="Open admin"
+                  onClick={() => setAdminView((v) => v ?? 'users')}
+                >
+                  <span className="avatar" aria-hidden="true">
+                    <ShieldCheck size={16} />
+                  </span>
+                  <span className="user-name">Admin</span>
+                </button>
+              )}
               {showChangePassword ? (
                 <ChangePasswordScreen onDone={() => setShowChangePassword(false)} />
               ) : (
@@ -601,202 +629,213 @@ export function App() {
           <section className="chat-pane">
             <header className="chat-header">
               <h1 className="chat-title" data-focus-main="" tabIndex={-1}>
-                {activeConversation
-                  ? activeConversation.malformed
-                    ? 'Corrupted'
-                    : activeConversation.title
-                  : ''}
+                {adminView !== null
+                  ? 'Admin'
+                  : activeConversation
+                    ? activeConversation.malformed
+                      ? 'Corrupted'
+                      : activeConversation.title
+                    : ''}
               </h1>
               <div className="chat-header-actions">
-                {activeId && activeConversation && !activeConversation.malformed && (
-                  <>
-                    <button
-                      className="icon-btn"
-                      aria-label="Rename"
-                      onClick={() => {
-                        setRenaming(activeConversation);
-                        setRenameValue(activeConversation.title);
-                      }}
-                    >
-                      <Pencil size={16} aria-hidden="true" />
-                    </button>
-                    <button
-                      className="icon-btn danger"
-                      aria-label="Delete"
-                      onClick={() => setDeleting(activeConversation)}
-                    >
-                      <Trash2 size={16} aria-hidden="true" />
-                    </button>
-                  </>
-                )}
+                {adminView === null &&
+                  activeId &&
+                  activeConversation &&
+                  !activeConversation.malformed && (
+                    <>
+                      <button
+                        className="icon-btn"
+                        aria-label="Rename"
+                        onClick={() => {
+                          setRenaming(activeConversation);
+                          setRenameValue(activeConversation.title);
+                        }}
+                      >
+                        <Pencil size={16} aria-hidden="true" />
+                      </button>
+                      <button
+                        className="icon-btn danger"
+                        aria-label="Delete"
+                        onClick={() => setDeleting(activeConversation)}
+                      >
+                        <Trash2 size={16} aria-hidden="true" />
+                      </button>
+                    </>
+                  )}
               </div>
             </header>
 
-            <div
-              className="transcript"
-              ref={transcriptRef}
-              onScroll={onTranscriptScroll}
-              tabIndex={-1}
-              data-focus-transcript=""
-            >
-              <div className="transcript-inner">
-                {!activeId && (
-                  <div className="empty-state">
-                    <h2>ChatGLM</h2>
-                    <p>Pick a chat or start a new one</p>
-                  </div>
-                )}
-                {activeId &&
-                  messages === undefined &&
-                  conversationRes.pending &&
-                  !malformedActive && <p className="transcript-loading">Loading…</p>}
-                {activeId &&
-                  messages === undefined &&
-                  conversationRes.error !== null &&
-                  !malformedActive && (
-                    <div className="region-error" role="alert">
-                      <p className="region-error-title">This chat didn’t load</p>
-                      <p className="region-error-region">{conversationRes.error}</p>
-                      <button className="btn" onClick={() => conversationRes.reload()}>
-                        Try again
-                      </button>
-                    </div>
-                  )}
-                {malformedActive && (
-                  <div className="malformed-note">
-                    <h2>This chat can’t be opened</h2>
-                    <p>
-                      Its file on disk is damaged, so ChatGLM won’t touch it. You can still delete
-                      it.
-                    </p>
-                    <button
-                      className="btn danger"
-                      onClick={() => setDeleting(activeConversation ?? null)}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                )}
-                {activeId && messages && (
-                  <>
-                    {messages.map((m) => {
-                      // While streaming, the live block owns this reply; the
-                      // persisted partial row (server checkpoints) stays hidden.
-                      if (live && !isTerminal(live.state) && live.assistantMessageId === m.id) {
-                        return null;
-                      }
-                      return (
-                        <div key={m.id} className={`msg msg-${m.role}`}>
-                          {m.role === 'user' ? (
-                            <div className="bubble">{m.content}</div>
-                          ) : (
-                            <>
-                              {m.role === 'assistant' && m.reasoning !== undefined && (
-                                <details className="reasoning">
-                                  <summary>Thinking</summary>
-                                  <p className="reasoning-body">{m.reasoning}</p>
-                                </details>
-                              )}
-                              {m.role === 'assistant' ? (
-                                <Markdown text={m.content} />
+            {adminView !== null ? (
+              <AdminPanel view={adminView} onNavigate={setAdminView} />
+            ) : (
+              <>
+                <div
+                  className="transcript"
+                  ref={transcriptRef}
+                  onScroll={onTranscriptScroll}
+                  tabIndex={-1}
+                  data-focus-transcript=""
+                >
+                  <div className="transcript-inner">
+                    {!activeId && (
+                      <div className="empty-state">
+                        <h2>ChatGLM</h2>
+                        <p>Pick a chat or start a new one</p>
+                      </div>
+                    )}
+                    {activeId &&
+                      messages === undefined &&
+                      conversationRes.pending &&
+                      !malformedActive && <p className="transcript-loading">Loading…</p>}
+                    {activeId &&
+                      messages === undefined &&
+                      conversationRes.error !== null &&
+                      !malformedActive && (
+                        <div className="region-error" role="alert">
+                          <p className="region-error-title">This chat didn’t load</p>
+                          <p className="region-error-region">{conversationRes.error}</p>
+                          <button className="btn" onClick={() => conversationRes.reload()}>
+                            Try again
+                          </button>
+                        </div>
+                      )}
+                    {malformedActive && (
+                      <div className="malformed-note">
+                        <h2>This chat can’t be opened</h2>
+                        <p>
+                          Its file on disk is damaged, so ChatGLM won’t touch it. You can still
+                          delete it.
+                        </p>
+                        <button
+                          className="btn danger"
+                          onClick={() => setDeleting(activeConversation ?? null)}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    )}
+                    {activeId && messages && (
+                      <>
+                        {messages.map((m) => {
+                          // While streaming, the live block owns this reply; the
+                          // persisted partial row (server checkpoints) stays hidden.
+                          if (live && !isTerminal(live.state) && live.assistantMessageId === m.id) {
+                            return null;
+                          }
+                          return (
+                            <div key={m.id} className={`msg msg-${m.role}`}>
+                              {m.role === 'user' ? (
+                                <div className="bubble">{m.content}</div>
                               ) : (
-                                <div className="msg-assistant-body">{m.content}</div>
+                                <>
+                                  {m.role === 'assistant' && m.reasoning !== undefined && (
+                                    <details className="reasoning">
+                                      <summary>Thinking</summary>
+                                      <p className="reasoning-body">{m.reasoning}</p>
+                                    </details>
+                                  )}
+                                  {m.role === 'assistant' ? (
+                                    <Markdown text={m.content} />
+                                  ) : (
+                                    <div className="msg-assistant-body">{m.content}</div>
+                                  )}
+                                  {m.role === 'assistant' &&
+                                    m.status !== undefined &&
+                                    m.status !== 'complete' && (
+                                      <span className={`status-chip status-${m.status}`}>
+                                        {m.status}
+                                      </span>
+                                    )}
+                                </>
                               )}
-                              {m.role === 'assistant' &&
-                                m.status !== undefined &&
-                                m.status !== 'complete' && (
-                                  <span className={`status-chip status-${m.status}`}>
-                                    {m.status}
-                                  </span>
-                                )}
-                            </>
-                          )}
-                        </div>
-                      );
-                    })}
-                    {optimistic !== null && optimistic.conversationId === activeId && (
-                      <div className="msg msg-user" key={optimistic.tempId}>
-                        <div className="bubble">{optimistic.content}</div>
-                      </div>
-                    )}
-                    {live && (
-                      <div className="live-block msg">
-                        {live.reasoning.length > 0 && (
-                          <details
-                            className={`reasoning${isTerminal(live.state) ? '' : ' shimmer'}`}
-                            open
-                          >
-                            <summary>Thinking</summary>
-                            <p className="reasoning-body">{live.reasoning}</p>
-                          </details>
+                            </div>
+                          );
+                        })}
+                        {optimistic !== null && optimistic.conversationId === activeId && (
+                          <div className="msg msg-user" key={optimistic.tempId}>
+                            <div className="bubble">{optimistic.content}</div>
+                          </div>
                         )}
-                        <div className="msg-assistant-body">
-                          {live.content}
-                          {!isTerminal(live.state) && (
-                            <span className="cursor" aria-hidden="true" />
-                          )}
-                        </div>
-                      </div>
+                        {live && (
+                          <div className="live-block msg">
+                            {live.reasoning.length > 0 && (
+                              <details
+                                className={`reasoning${isTerminal(live.state) ? '' : ' shimmer'}`}
+                                open
+                              >
+                                <summary>Thinking</summary>
+                                <p className="reasoning-body">{live.reasoning}</p>
+                              </details>
+                            )}
+                            <div className="msg-assistant-body">
+                              {live.content}
+                              {!isTerminal(live.state) && (
+                                <span className="cursor" aria-hidden="true" />
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </>
                     )}
-                  </>
-                )}
-              </div>
-            </div>
+                  </div>
+                </div>
 
-            {showJump && (
-              <button
-                className="jump-latest"
-                onClick={() => {
-                  if (transcriptRef.current) intent.jumpToLatest(transcriptRef.current);
-                }}
-              >
-                <ArrowDown size={14} aria-hidden="true" />
-                Latest
-              </button>
-            )}
-
-            <div className="composer">
-              <div className="composer-inner">
-                <ModelSelector
-                  groups={groups}
-                  selection={selection}
-                  onSelect={selectModel}
-                  pending={modelsRes.pending}
-                />
-                <textarea
-                  className="composer-input"
-                  placeholder="Message"
-                  value={input}
-                  rows={1}
-                  disabled={!activeId || malformedActive || generatingHere}
-                  aria-label="Message"
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      send();
-                    }
-                  }}
-                />
-                {generatingHere ? (
-                  <button className="stop-btn" aria-label="Stop" onClick={cancel}>
-                    <Square size={14} aria-hidden="true" />
-                  </button>
-                ) : (
+                {showJump && (
                   <button
-                    className="send-btn"
-                    aria-label="Send"
-                    disabled={!input.trim() || !selection || !activeId || malformedActive}
-                    onClick={send}
+                    className="jump-latest"
+                    onClick={() => {
+                      if (transcriptRef.current) intent.jumpToLatest(transcriptRef.current);
+                    }}
                   >
-                    <ArrowUp size={16} aria-hidden="true" />
+                    <ArrowDown size={14} aria-hidden="true" />
+                    Latest
                   </button>
                 )}
-              </div>
-              {generatingHere && (
-                <p className="composer-note">Generating — the composer is locked</p>
-              )}
-            </div>
+
+                <div className="composer">
+                  <div className="composer-inner">
+                    <ModelSelector
+                      groups={groups}
+                      selection={selection}
+                      onSelect={selectModel}
+                      pending={modelsRes.pending}
+                    />
+                    <textarea
+                      className="composer-input"
+                      placeholder="Message"
+                      value={input}
+                      rows={1}
+                      disabled={!activeId || malformedActive || generatingHere}
+                      aria-label="Message"
+                      onChange={(e) => setInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          send();
+                        }
+                      }}
+                    />
+                    {generatingHere ? (
+                      <button className="stop-btn" aria-label="Stop" onClick={cancel}>
+                        <Square size={14} aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button
+                        className="send-btn"
+                        aria-label="Send"
+                        disabled={!input.trim() || !selection || !activeId || malformedActive}
+                        onClick={send}
+                      >
+                        <ArrowUp size={16} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                  {generatingHere && (
+                    <p className="composer-note">Generating — the composer is locked</p>
+                  )}
+                </div>
+              </>
+            )}
           </section>
         </ErrorBoundary>
 

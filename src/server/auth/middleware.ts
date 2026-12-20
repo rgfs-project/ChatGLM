@@ -35,6 +35,19 @@ export function parseSessionCookie(cookieHeader: string | undefined): string | n
   return null;
 }
 
+/**
+ * requireAdmin (INV-24): the role is resolved from the fresh user record
+ * loaded by requireAuth on this very request — never from the client.
+ * Client-side hiding is cosmetic only; this is the enforcement point.
+ */
+export function requireAdmin(req: Request, _res: Response, next: NextFunction): void {
+  if (!req.auth || req.auth.user.role !== 'admin') {
+    next(new AppError(ErrorCode.FORBIDDEN, 'Admin access required'));
+    return;
+  }
+  next();
+}
+
 /** requireAuth: every non-public route. 401 when no valid session+user. */
 export function requireAuth(sessions: SessionStore, users: UserStore) {
   return async (req: Request, _res: Response, next: NextFunction) => {

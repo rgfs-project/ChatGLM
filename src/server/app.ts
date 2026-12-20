@@ -22,7 +22,10 @@ import type { ConversationStore } from './storage/conversations.js';
 import { authRouter } from './auth/routes.js';
 import type { UserStore } from './auth/users.js';
 import type { SessionStore } from './auth/sessions.js';
-import { requireAuth, requireCsrf } from './auth/middleware.js';
+import { requireAuth, requireCsrf, requireAdmin } from './auth/middleware.js';
+import { adminRouter } from './routes/admin.js';
+import type { SettingsStore } from './admin/settings.js';
+import type { AuditLog } from './admin/audit.js';
 import { createLogger } from './logger.js';
 import type { RateLimiter } from './auth/rateLimit.js';
 
@@ -47,6 +50,9 @@ export interface CreateAppOptions {
    * session-protected and CSRF-protected; identity comes from the session.
    */
   auth?: AuthDeps | null;
+  /** Phase 9: admin settings + audit (mounted with the admin router). */
+  settings?: SettingsStore | null;
+  audit?: AuditLog | null;
   /** Resolves the acting user id (pre-auth fallback; overridden by auth). */
   userId?: (req: Request) => string;
 }
@@ -82,6 +88,12 @@ export function createApp(options: CreateAppOptions) {
         registerLimiter: auth.registerLimiter,
         passwordLimiter: auth.passwordLimiter,
         logger: logger ?? createLogger('error'),
+        // Phase 9: the settings file overrides the env default once set.
+        ...(options.settings
+          ? {
+              registrationMode: () => options.settings!.registrationMode(config.REGISTRATION_MODE),
+            }
+          : {}),
       }),
     );
   }
@@ -92,7 +104,17 @@ export function createApp(options: CreateAppOptions) {
     const guard = [authn, requireCsrf] as RequestHandler[];
 
     if (registry) {
-      app.use('/api/models', authn, modelsRouter(registry));
+      const settings = options.settings ?? null;
+      const hiddenFilter =
+        settings !== null
+          ? {
+              isHidden: (providerId: string, modelId: string) =>
+                settings.isHiddenPair(providerId, modelId),
+              isAdmin: (req: Request) => req.auth?.user.role === 'admin',
+              defaultModel: () => settings.snapshot().defaultModel ?? null,
+            }
+          : undefined;
+      app.use('/api/models', authn, modelsRouter(registry, hiddenFilter));
       app.use('/api/providers', authn, providersRouter(registry));
     }
     if (store) {
@@ -111,7 +133,42 @@ export function createApp(options: CreateAppOptions) {
         ...generations,
         userId: (req: Request) => req.auth!.userId,
       };
+      // Hidden models (Phase 9): a hidden (providerId, modelId) pair fails
+      // validation for non-admins — enforced server-side, at generation
+      // start, regardless of what the client offers.
+      if (options.settings) {
+        const settings = options.settings;
+        const users = auth.users;
+        genDeps.authorizeModel = async (userId: string, providerId: string, modelId: string) => {
+          if (!settings.isHiddenPair(providerId, modelId)) return;
+          const user = await users.readUser(userId);
+          if (user && user.role === 'admin') return;
+          throw new AppError(
+            ErrorCode.MODEL_HIDDEN,
+            'That model is not available for your account',
+          );
+        };
+      }
       app.use('/api/generations', ...guard, generationsRouter(genDeps));
+    }
+    // Phase 9: admin surface — enforced here; UI hiding is cosmetic (INV-24).
+    if (options.settings && options.audit && registry && store && generations) {
+      app.use(
+        '/api/admin',
+        authn,
+        requireCsrf,
+        requireAdmin,
+        adminRouter({
+          users: auth.users,
+          sessions: auth.sessions,
+          store,
+          registry,
+          settings: options.settings,
+          audit: options.audit,
+          manager: generations.manager,
+          logger: logger ?? createLogger('error'),
+        }),
+      );
     }
   } else {
     // Pre-auth composition (Phase 2/3 tests): identity from the fallback.

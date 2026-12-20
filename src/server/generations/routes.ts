@@ -39,6 +39,8 @@ export interface GenerationRouteDeps {
   /** Phase 6: when present, a disabled owner's generation is cancelled and
    * their observers are closed on the next heartbeat. */
   users?: { readUser: (userId: string) => Promise<{ status: 'active' | 'disabled' } | null> };
+  /** Phase 9: hidden-model policy; may reject the pair for this user. */
+  authorizeModel?: (userId: string, providerId: string, modelId: string) => Promise<void>;
   logger?: { warn: (msg: string, fields?: Record<string, unknown>) => void };
 }
 
@@ -73,6 +75,11 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
         // INV-18: the (providerId, modelId) pair is validated against the
         // server-side model cache; the browser's pair is untrusted.
         const provider = await deps.registry.validatePair(providerId, model);
+        // Hidden models (Phase 9): rejected for non-admins before any
+        // provider request is made.
+        if (deps.authorizeModel) {
+          await deps.authorizeModel(deps.userId(req), providerId, model);
+        }
         const prompt = assemblePrompt(r.doc, content, {
           contextTokens: deps.registry.contextTokensFor(providerId),
           reservedOutputTokens: deps.reservedOutputTokens,

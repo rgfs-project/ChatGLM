@@ -20,7 +20,7 @@ async function freeze(page: Page): Promise<void> {
       // in their static form instead: the cursor keeps its layout slot but
       // never paints; the shimmer falls back to its reduced-motion text.
       '.cursor { visibility: hidden !important; }',
-      ".reasoning.shimmer > summary { background: none !important; -webkit-background-clip: initial !important; background-clip: initial !important; color: var(--text-3) !important; }",
+      '.reasoning.shimmer > summary { background: none !important; -webkit-background-clip: initial !important; background-clip: initial !important; color: var(--text-3) !important; }',
     ].join('\n'),
   });
 }

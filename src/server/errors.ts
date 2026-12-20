@@ -22,6 +22,8 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   [ErrorCode.RATE_LIMITED]: 429,
   [ErrorCode.PROVIDER_NOT_FOUND]: 400,
   [ErrorCode.ENDPOINT_NOT_ALLOWED]: 400,
+  [ErrorCode.LAST_ADMIN]: 409,
+  [ErrorCode.MODEL_HIDDEN]: 403,
 };
 
 /**

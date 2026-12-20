@@ -6,8 +6,8 @@
 
 ## Status
 
-**Current phase**: Phase 8 — State and Loading (complete)
-**Next phase**: Phase 9 — Admin
+**Current phase**: Phase 9 — Admin Dashboard (complete)
+**Next phase**: Phase 10 — Mobile
 
 ## System Overview
 
@@ -317,6 +317,32 @@ their trigger on close, and generation completion never steals focus.
 Overlay geometry is verified: the E2E suite asserts the model dropdown
 opens fully inside the viewport at the bottom of the screen.
 
+## Admin (Phase 9)
+
+### Model
+One admin router at `/api/admin` behind requireAuth → requireCsrf →
+requireAdmin. The role is resolved from the fresh user record on every
+request (INV-24); client-side hiding is cosmetic. Admins manage users
+(create with initial password, role/status changes with session revocation
+and generation cancellation on reduction, password reset, delete with
+type-the-username confirmation), providers (add/edit/remove with full SSRF
+re-validation and in-process registry reload, write-only keys INV-25,
+guarded connection test), settings (registrationMode overriding the env,
+default model, hidden models), and maintenance (per-user or global
+conversation index rebuild).
+
+Hidden (providerId, modelId) pairs are filtered from non-admin model
+lists and rejected at generation start with MODEL_HIDDEN; admins always
+see and can use everything. The admin-set default model is served on
+GET /api/models for everyone.
+
+### Audit log
+`_system/audit/<yyyy-mm>.jsonl`, one JSON object per line:
+actorId, actorUsername, action, targetKind, targetId, outcome
+(success|failure), at. Failures record the error code only. Never
+secrets, passwords, or message content. Every admin mutation writes
+exactly one entry.
+
 ## Security
 
 **Status**: Basic hardening present (no `x-powered-by`, JSON body limits,
@@ -355,9 +381,9 @@ name the invariant id in their title.
 | INV-31 | Reduced motion fully stops non-essential animation | 6 | `client/styles.css` prefers-reduced-motion block + auto-scroll guard in `App.tsx` | E2E visual check (Phase 14 formal audit) |
 | INV-22 | Rendered Markdown never executes script/HTML | 7 | `client/Markdown.tsx` (react-markdown + remark-gfm, raw HTML disabled and escaped; URL transform strips `javascript:`/`data:`; links carry `noopener noreferrer`) | `src/client/markdown.test.tsx` |
 | INV-23 | Stale response never overwrites newer state | 8 | `client/resource.ts` (per-path generations; superseded requests aborted and rejected) | `src/client/state-loading.test.tsx` |
-| INV-24 | Admin auth enforced server-side | 9 | Pending | Pending |
-| INV-25 | Secrets are write-only | 9 | Pending | Pending |
-| INV-26 | Always at least one active admin | 9 | Pending | Pending |
+| INV-24 | Admin auth enforced server-side | 9 | `auth/middleware.ts` requireAdmin (fresh user record per request) mounted before the admin router | `src/server/admin.test.ts` |
+| INV-25 | Secrets are write-only | 9 | `routes/admin.ts` (apiKey replace/clear/keep, never returned), `providers/registry.ts` adminList (hasApiKey only) | `src/server/admin.test.ts` |
+| INV-26 | Always at least one active admin | 9 | `routes/admin.ts` last-admin guard on demote/disable/delete (countActiveAdmins) | `src/server/admin.test.ts` |
 | INV-27 | Attachment bytes never served as executable | 11 | Pending | Pending |
 | INV-28 | Attachment paths never derive from filename | 11 | Pending | Pending |
 | INV-29 | Auth endpoints are rate-limited | 4 | `auth/rateLimit.ts` fixed windows wired in `auth/routes.ts` | `src/server/auth.test.ts` |
@@ -369,4 +395,4 @@ name the invariant id in their title.
 Phase reports are delivered at the end of each phase per contracts §10 and
 stored in the git history (commit messages and tags).
 
-**Status**: Phases 1–8 complete.
+**Status**: Phases 1–9 complete.

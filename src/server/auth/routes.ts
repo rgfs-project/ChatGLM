@@ -32,6 +32,8 @@ const changePasswordSchema = z.strictObject({
 
 export interface AuthRouteDeps {
   config: Config;
+  /** Phase 9: effective registration mode (settings file overrides env). */
+  registrationMode?: () => 'open' | 'closed';
   users: UserStore;
   sessions: SessionStore;
   loginLimiter: RateLimiter;
@@ -108,7 +110,8 @@ export function authRouter(deps: AuthRouteDeps): Router {
           hit.retryAfterMs,
         );
       }
-      if (deps.config.REGISTRATION_MODE !== 'open') {
+      const mode = deps.registrationMode ? deps.registrationMode() : deps.config.REGISTRATION_MODE;
+      if (mode !== 'open') {
         throw new AppError(ErrorCode.REGISTRATION_CLOSED, 'Registration is closed');
       }
       const passwordHash = await hashPassword(body.password);

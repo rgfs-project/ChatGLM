@@ -40,6 +40,8 @@ export interface ModelGroupDTO {
 
 export interface ModelListDTO {
   groups: ModelGroupDTO[];
+  /** Admin-set default (Phase 9); absent when none is configured. */
+  defaultModel?: { providerId: string; modelId: string } | null;
 }
 
 /** Non-sensitive provider info (INV-03/INV-04: never apiKey, never baseUrl). */

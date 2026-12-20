@@ -1,4 +1,6 @@
 import { createApp } from './app.js';
+import { SettingsStore } from './admin/settings.js';
+import { AuditLog } from './admin/audit.js';
 import { loadConfig } from './config.js';
 import { createLogger } from './logger.js';
 import type { Logger } from './logger.js';
@@ -18,6 +20,11 @@ const logger: Logger = createLogger(config.LOG_LEVEL);
 
 const dataRoot = resolve(config.DATA_DIR);
 const store = new ConversationStore(dataRoot);
+
+// Phase 9: admin settings (loaded before boot completes) + audit log.
+const settings = new SettingsStore(config.DATA_DIR);
+await settings.load();
+const audit = new AuditLog(config.DATA_DIR);
 const checkpoints = new CheckpointStore(dataRoot);
 const users = new UserStore(dataRoot);
 const sessions = new SessionStore(dataRoot, {
@@ -72,6 +79,8 @@ const app = createApp({
   logger,
   registry,
   store,
+  settings,
+  audit,
   auth: {
     users,
     sessions,

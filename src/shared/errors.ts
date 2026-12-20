@@ -23,6 +23,9 @@ export const ErrorCode = {
   RATE_LIMITED: 'RATE_LIMITED',
   PROVIDER_NOT_FOUND: 'PROVIDER_NOT_FOUND',
   ENDPOINT_NOT_ALLOWED: 'ENDPOINT_NOT_ALLOWED',
+  // Phase 9: admin
+  LAST_ADMIN: 'LAST_ADMIN',
+  MODEL_HIDDEN: 'MODEL_HIDDEN',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
