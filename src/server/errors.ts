@@ -11,6 +11,9 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   [ErrorCode.PROVIDER_TIMEOUT]: 504,
   [ErrorCode.MODEL_NOT_FOUND]: 400,
   [ErrorCode.GENERATION_NOT_FOUND]: 404,
+  [ErrorCode.CONVERSATION_MALFORMED]: 422,
+  [ErrorCode.GENERATION_IN_PROGRESS]: 409,
+  [ErrorCode.CONTEXT_TOO_LARGE]: 422,
 };
 
 /**

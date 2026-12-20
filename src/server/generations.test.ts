@@ -1,6 +1,9 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import type { Express } from 'express';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createLogger } from './logger.js';
@@ -8,16 +11,21 @@ import { LlamaCppProvider } from './providers/llamacpp.js';
 import { startMockProvider, type MockProvider } from './providers/mock.js';
 import type { ChatProvider, StreamChatOptions } from './providers/types.js';
 import { GenerationManager } from './generations/manager.js';
+import { ConversationStore } from './storage/conversations.js';
 import type { Config } from './config.js';
 
 const config: Config = loadConfig({ NODE_ENV: 'test', DATA_DIR: './data-test' });
 const logger = createLogger('error');
+const USER = '11111111-1111-1111-1111-111111111111';
 
+let dataRoot: string;
 let mock: MockProvider;
 let app: Express;
 let manager: GenerationManager;
+let store: ConversationStore;
 
 beforeEach(async () => {
+  dataRoot = await mkdtemp(join(tmpdir(), 'chatglm-gen-'));
   mock = await startMockProvider();
   const provider = new LlamaCppProvider({
     baseUrl: mock.baseUrl,
@@ -29,24 +37,46 @@ beforeEach(async () => {
     timeoutMs: 2000,
     retentionMs: 60_000,
     maxGenerations: 100,
+    logger,
   });
-  app = createApp({ config, logger, provider, generations: manager });
+  store = new ConversationStore(dataRoot);
+  const userId = () => USER;
+  app = createApp({
+    config,
+    logger,
+    provider,
+    store,
+    userId,
+    generations: {
+      manager,
+      store,
+      userId,
+      contextTokens: 4096,
+      reservedOutputTokens: 2048,
+      providerId: () => 'local',
+      logger,
+    },
+  });
 });
 
 afterEach(async () => {
   await mock.close();
+  await rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-afterAll(() => {
-  vi.restoreAllMocks();
-});
-
-const messages = [{ role: 'user' as const, content: 'Hello there' }];
+async function createConvo(a: Express = app): Promise<string> {
+  const res = await request(a).post('/api/conversations').send({});
+  expect(res.status).toBe(201);
+  return res.body.id as string;
+}
 
 async function startGeneration(
   model = 'mock-model-a',
+  a: Express = app,
+  content = 'Hello there',
 ): Promise<{ id: string; assistantMessageId: string }> {
-  const res = await request(app).post('/api/generations').send({ model, messages });
+  const conversationId = await createConvo(a);
+  const res = await request(a).post('/api/generations').send({ conversationId, model, content });
   expect(res.status).toBe(202);
   expect(res.body.generationId).toMatch(/^[0-9a-f-]{36}$/);
   return { id: res.body.generationId, assistantMessageId: res.body.assistantMessageId };
@@ -70,9 +100,9 @@ async function waitForTerminal(
 }
 
 /** Runs the app on an ephemeral port; returns helpers using real HTTP. */
-async function listen(): Promise<{ port: number; close: () => Promise<void> }> {
+async function listen(a: Express): Promise<{ port: number; close: () => Promise<void> }> {
   const { createServer } = await import('node:http');
-  const srv = createServer(app);
+  const srv = createServer(a);
   await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
   const port = (srv.address() as { port: number }).port;
   return {
@@ -111,8 +141,7 @@ function parseSse(text: string): SseEvent[] {
 async function readStream(port: number, id: string, signal?: AbortSignal): Promise<string> {
   const res = await fetch(`http://127.0.0.1:${port}/api/generations/${id}/stream`, { signal });
   if (!res.ok) throw new Error(`stream returned ${res.status}`);
-  const ct = res.headers.get('content-type');
-  expect(ct).toBe('text/event-stream');
+  expect(res.headers.get('content-type')).toBe('text/event-stream');
   return res.text();
 }
 
@@ -125,21 +154,35 @@ describe('model discovery', () => {
 
   it('returns PROVIDER_UNAVAILABLE when the provider is unreachable', async () => {
     const dead = new LlamaCppProvider({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 500 });
+    const deadManager = new GenerationManager({
+      provider: dead,
+      timeoutMs: 500,
+      retentionMs: 60000,
+      maxGenerations: 10,
+    });
     const deadApp = createApp({
       config,
       logger,
       provider: dead,
-      generations: new GenerationManager({
-        provider: dead,
-        timeoutMs: 500,
-        retentionMs: 60000,
-        maxGenerations: 10,
-      }),
+      store,
+      userId: () => USER,
+      generations: {
+        manager: deadManager,
+        store,
+        userId: () => USER,
+        contextTokens: 4096,
+        reservedOutputTokens: 2048,
+        providerId: () => 'local',
+        logger,
+      },
     });
     const res = await request(deadApp).get('/api/models');
     expect(res.status).toBe(502);
     expect(res.body.error.code).toBe('PROVIDER_UNAVAILABLE');
-    const gen = await request(deadApp).post('/api/generations').send({ model: 'x', messages });
+    const conversationId = await createConvo(deadApp);
+    const gen = await request(deadApp)
+      .post('/api/generations')
+      .send({ conversationId, model: 'x', content: 'hi' });
     expect(gen.status).toBe(502);
     expect(gen.body.error.code).toBe('PROVIDER_UNAVAILABLE');
   });
@@ -155,15 +198,19 @@ describe('generations', () => {
   });
 
   it('MODEL_NOT_FOUND for an unknown model', async () => {
-    const res = await request(app).post('/api/generations').send({ model: 'nope', messages });
+    const conversationId = await createConvo();
+    const res = await request(app)
+      .post('/api/generations')
+      .send({ conversationId, model: 'nope', content: 'hi' });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('MODEL_NOT_FOUND');
   });
 
   it('rejects unknown fields (INV-02) and bad shapes', async () => {
     const res = await request(app).post('/api/generations').send({
+      conversationId: USER,
       model: 'mock-model-a',
-      messages,
+      content: 'hi',
       surprise: true,
     });
     expect(res.status).toBe(400);
@@ -194,11 +241,28 @@ describe('generations', () => {
       timeoutMs: 2000,
       retentionMs: 60000,
       maxGenerations: 10,
+      logger,
     });
-    const slowApp = createApp({ config, logger, provider: slowProvider, generations: slowManager });
+    const slowApp = createApp({
+      config,
+      logger,
+      provider: slowProvider,
+      store,
+      userId: () => USER,
+      generations: {
+        manager: slowManager,
+        store,
+        userId: () => USER,
+        contextTokens: 4096,
+        reservedOutputTokens: 2048,
+        providerId: () => 'local',
+        logger,
+      },
+    });
+    const conversationId = await createConvo(slowApp);
     const res = await request(slowApp)
       .post('/api/generations')
-      .send({ model: 'mock-model-a', messages });
+      .send({ conversationId, model: 'mock-model-a', content: 'x' });
     const id = res.body.generationId;
     await new Promise((r) => setTimeout(r, 30)); // first chunk delivered
     const cancel = await request(slowApp).post(`/api/generations/${id}/cancel`);
@@ -229,7 +293,7 @@ describe('generations', () => {
       retentionMs: 60_000,
       maxGenerations: 10,
     });
-    const { id } = await m.create('m', messages);
+    const { id } = await m.create({ model: 'm', messages: [{ role: 'user', content: 'hi' }] });
     // Cancel while the provider stream is still open, then let it complete.
     m.cancel(id);
     expect(m.snapshot(id)?.state).toBe('cancelled');
@@ -237,7 +301,6 @@ describe('generations', () => {
     await ended;
     // The late completion is dropped; still exactly 'cancelled'.
     expect(m.snapshot(id)?.state).toBe('cancelled');
-    // And a second finish attempt on a terminal record is a no-op.
     m.cancel(id);
     expect(m.snapshot(id)?.state).toBe('cancelled');
   });
@@ -256,9 +319,28 @@ describe('generations', () => {
       timeoutMs: 2000,
       retentionMs: 60000,
       maxGenerations: 10,
+      logger,
     });
-    const a = createApp({ config, logger, provider: p, generations: m });
-    const res = await request(a).post('/api/generations').send({ model: 'mock-model-a', messages });
+    const a = createApp({
+      config,
+      logger,
+      provider: p,
+      store,
+      userId: () => USER,
+      generations: {
+        manager: m,
+        store,
+        userId: () => USER,
+        contextTokens: 4096,
+        reservedOutputTokens: 2048,
+        providerId: () => 'local',
+        logger,
+      },
+    });
+    const conversationId = await createConvo(a);
+    const res = await request(a)
+      .post('/api/generations')
+      .send({ conversationId, model: 'mock-model-a', content: 'x' });
     const done = await waitForTerminal(m, res.body.generationId);
     expect(done.state).toBe('failed');
     expect(JSON.stringify(done)).not.toMatch(/not json/i);
@@ -278,9 +360,28 @@ describe('generations', () => {
       timeoutMs: 2000,
       retentionMs: 60000,
       maxGenerations: 10,
+      logger,
     });
-    const a = createApp({ config, logger, provider: p, generations: m });
-    const res = await request(a).post('/api/generations').send({ model: 'mock-model-a', messages });
+    const a = createApp({
+      config,
+      logger,
+      provider: p,
+      store,
+      userId: () => USER,
+      generations: {
+        manager: m,
+        store,
+        userId: () => USER,
+        contextTokens: 4096,
+        reservedOutputTokens: 2048,
+        providerId: () => 'local',
+        logger,
+      },
+    });
+    const conversationId = await createConvo(a);
+    const res = await request(a)
+      .post('/api/generations')
+      .send({ conversationId, model: 'mock-model-a', content: 'x' });
     const done = await waitForTerminal(m, res.body.generationId);
     expect(done.state).toBe('failed');
     expect(JSON.stringify(done)).not.toContain('do-not-leak');
@@ -307,9 +408,28 @@ describe('generations', () => {
       timeoutMs: 80,
       retentionMs: 60000,
       maxGenerations: 10,
+      logger,
     });
-    const a = createApp({ config, logger, provider: p, generations: m });
-    const res = await request(a).post('/api/generations').send({ model: 'mock-model-a', messages });
+    const a = createApp({
+      config,
+      logger,
+      provider: p,
+      store,
+      userId: () => USER,
+      generations: {
+        manager: m,
+        store,
+        userId: () => USER,
+        contextTokens: 4096,
+        reservedOutputTokens: 2048,
+        providerId: () => 'local',
+        logger,
+      },
+    });
+    const conversationId = await createConvo(a);
+    const res = await request(a)
+      .post('/api/generations')
+      .send({ conversationId, model: 'mock-model-a', content: 'x' });
     const done = await waitForTerminal(m, res.body.generationId);
     expect(done.state).toBe('timed_out');
     await hanging.close();
@@ -333,7 +453,7 @@ describe('generations', () => {
 
 describe('SSE observation', () => {
   it('streams snapshot, deltas, and done with monotonic ids and correct headers', async () => {
-    const { port, close } = await listen();
+    const { port, close } = await listen(app);
     try {
       const { id } = await startGeneration();
       const text = await readStream(port, id);
@@ -355,7 +475,6 @@ describe('SSE observation', () => {
         .join('');
       expect(content).toBe('Hello world');
       expect(events.at(-1)?.data.state).toBe('completed');
-      // headers
       const probe = await fetch(`http://127.0.0.1:${port}/api/generations/${id}/stream`);
       expect(probe.headers.get('content-type')).toBe('text/event-stream');
       expect(probe.headers.get('cache-control')).toBe('no-cache');
@@ -380,16 +499,30 @@ describe('SSE observation', () => {
       timeoutMs: 2000,
       retentionMs: 60000,
       maxGenerations: 10,
+      logger,
     });
-    const a = createApp({ config, logger, provider: p, generations: m });
-    const { createServer } = await import('node:http');
-    const srv = createServer(a);
-    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
-    const port = (srv.address() as { port: number }).port;
+    const a = createApp({
+      config,
+      logger,
+      provider: p,
+      store,
+      userId: () => USER,
+      generations: {
+        manager: m,
+        store,
+        userId: () => USER,
+        contextTokens: 4096,
+        reservedOutputTokens: 2048,
+        providerId: () => 'local',
+        logger,
+      },
+    });
+    const { port, close } = await listen(a);
     try {
+      const conversationId = await createConvo(a);
       const start = await request(a)
         .post('/api/generations')
-        .send({ model: 'mock-model-a', messages });
+        .send({ conversationId, model: 'mock-model-a', content: 'x' });
       const id = start.body.generationId;
       const ac = new AbortController();
       const streamPromise = fetch(`http://127.0.0.1:${port}/api/generations/${id}/stream`, {
@@ -403,8 +536,7 @@ describe('SSE observation', () => {
       expect(done.state).toBe('completed');
       expect(done.content).toBe('one two three');
     } finally {
-      srv.closeAllConnections?.();
-      await new Promise<void>((r) => srv.close(() => r()));
+      await close();
       await slow.close();
     }
   });
@@ -423,16 +555,30 @@ describe('SSE observation', () => {
       timeoutMs: 2000,
       retentionMs: 60000,
       maxGenerations: 10,
+      logger,
     });
-    const a = createApp({ config, logger, provider: p, generations: m });
-    const { createServer } = await import('node:http');
-    const srv = createServer(a);
-    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
-    const port = (srv.address() as { port: number }).port;
+    const a = createApp({
+      config,
+      logger,
+      provider: p,
+      store,
+      userId: () => USER,
+      generations: {
+        manager: m,
+        store,
+        userId: () => USER,
+        contextTokens: 4096,
+        reservedOutputTokens: 2048,
+        providerId: () => 'local',
+        logger,
+      },
+    });
+    const { port, close } = await listen(a);
     try {
+      const conversationId = await createConvo(a);
       const start = await request(a)
         .post('/api/generations')
-        .send({ model: 'mock-model-a', messages });
+        .send({ conversationId, model: 'mock-model-a', content: 'x' });
       const id = start.body.generationId;
       await new Promise((r) => setTimeout(r, 40)); // 'early ' delivered
       const text = await fetch(`http://127.0.0.1:${port}/api/generations/${id}/stream`).then(
@@ -443,7 +589,6 @@ describe('SSE observation', () => {
       if (!snapshotEvent) throw new Error('no snapshot event');
       expect(snapshotEvent.event).toBe('snapshot');
       const snapshotContent = snapshotEvent.data.content as string;
-      // Whatever had streamed before the reconnect must be in the snapshot…
       expect(snapshotContent.length).toBeGreaterThan(0);
       const deltas = events
         .filter((e) => e.event === 'delta')
@@ -451,18 +596,16 @@ describe('SSE observation', () => {
         .join('');
       expect(events.at(-1)?.event).toBe('done');
       expect(events.at(-1)?.data.state).toBe('completed');
-      // …and snapshot + live deltas must reconstruct the full content exactly.
-      const full = snapshotContent + deltas;
-      expect(full).toBe('early mid late');
+      // Snapshot + live deltas reconstruct the full content exactly.
+      expect(snapshotContent + deltas).toBe('early mid late');
     } finally {
-      srv.closeAllConnections?.();
-      await new Promise<void>((r) => srv.close(() => r()));
+      await close();
       await slow.close();
     }
   });
 
   it('streams for an already-terminal generation end with done', async () => {
-    const { port, close } = await listen();
+    const { port, close } = await listen(app);
     try {
       const { id } = await startGeneration();
       await waitForTerminal(manager, id);
@@ -486,8 +629,12 @@ describe('cleanup and eviction', () => {
       timeoutMs: 2000,
       retentionMs: 40,
       maxGenerations: 100,
+      logger,
     });
-    const { id } = await m.create('mock-model-a', messages);
+    const { id } = await m.create({
+      model: 'mock-model-a',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
     await waitForTerminal(m, id, 5000);
     expect(m.snapshot(id)).not.toBeNull();
     await new Promise((r) => setTimeout(r, 60));
@@ -501,11 +648,15 @@ describe('cleanup and eviction', () => {
       timeoutMs: 2000,
       retentionMs: 60_000,
       maxGenerations: 2,
+      logger,
     });
-    const first = await m.create('mock-model-a', messages);
+    const first = await m.create({
+      model: 'mock-model-a',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
     await waitForTerminal(m, first.id, 5000);
-    await m.create('mock-model-a', messages);
-    await m.create('mock-model-a', messages);
+    await m.create({ model: 'mock-model-a', messages: [{ role: 'user', content: 'hi' }] });
+    await m.create({ model: 'mock-model-a', messages: [{ role: 'user', content: 'hi' }] });
     expect(m.size).toBe(2);
     expect(m.snapshot(first.id)).toBeNull();
   });

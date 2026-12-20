@@ -88,6 +88,30 @@ function postJson(
   });
 }
 
+function requestWithMethod(
+  port: number,
+  method: string,
+  path: string,
+): Promise<{ status: number; body: unknown }> {
+  return new Promise((resolve, reject) => {
+    const r = httpRequest({ host: '127.0.0.1', port, path, method }, (res: IncomingMessage) => {
+      let body = '';
+      res.on('data', (c) => (body += c));
+      res.on('end', () => {
+        let parsed: unknown = null;
+        try {
+          parsed = body ? JSON.parse(body) : null;
+        } catch {
+          parsed = body;
+        }
+        resolve({ status: res.statusCode ?? 0, body: parsed });
+      });
+    });
+    r.on('error', reject);
+    r.end();
+  });
+}
+
 function readSse(port: number, generationId: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const req = httpGet(
@@ -193,15 +217,22 @@ async function main(): Promise<number> {
     return body.models.join(', ');
   });
 
-  await step('generation over real HTTP/SSE', async () => {
+  let conversationId = '';
+  await step('conversation create + generation over real HTTP/SSE', async () => {
+    const convo = await postJson(port, '/api/conversations', {});
+    if (convo.status !== 201 || !convo.body?.id) {
+      throw new Error(`expected 201 conversation, got ${convo.status}`);
+    }
+    conversationId = String(convo.body.id);
     const start = await postJson(port, '/api/generations', {
+      conversationId,
       model: 'mock-model-a',
-      messages: [{ role: 'user', content: 'Hello there' }],
+      content: 'Hello there',
     });
     if (start.status !== 202 || !start.body?.generationId) {
       throw new Error(`expected 202 + generationId, got ${start.status}`);
     }
-    const text = await readSse(port, start.body.generationId as string);
+    const text = await readSse(port, String(start.body.generationId));
     const doneBlocks = text.split('\n\n').filter((b) => b.includes('event: done'));
     if (doneBlocks.length === 0) {
       throw new Error('no done event in stream');
@@ -219,7 +250,57 @@ async function main(): Promise<number> {
     return `"${content}" streamed to completion`;
   });
 
+  await step('conversation persisted with the assistant reply', async () => {
+    const res = await getJson(port, `/api/conversations/${conversationId}`);
+    const body = res.body as { messages?: Array<{ role: string; content: string }> };
+    const messages = body?.messages ?? [];
+    if (messages.length !== 2 || messages[1]?.content !== 'Hello world') {
+      throw new Error(`expected persisted user+assistant pair, got ${JSON.stringify(messages)}`);
+    }
+    return 'user + assistant messages on disk';
+  });
+
   await step('clean shutdown', () => {
+    const c = child;
+    if (!c) throw new Error('server never started');
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('server did not exit')), 5000);
+      c.on('exit', (code) => {
+        clearTimeout(timer);
+        resolve(`exit ${code}`);
+      });
+      c.kill('SIGTERM');
+    });
+  });
+
+  await step('restart: persistence from canonical Markdown', async () => {
+    child = spawn(process.execPath, ['dist/server/index.js'], {
+      env: {
+        ...process.env,
+        PORT: String(port),
+        DATA_DIR: dataDir,
+        NODE_ENV: 'production',
+        LLAMA_BASE_URL: mockRef.current?.baseUrl ?? '',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    await waitForHealth(port);
+    const res = await getJson(port, `/api/conversations/${conversationId}`);
+    const body = res.body as { messages?: unknown[] };
+    if (res.status !== 200 || body?.messages?.length !== 2) {
+      throw new Error(`expected persisted conversation after restart, got ${res.status}`);
+    }
+    return 'conversation survived restart';
+  });
+
+  await step('delete conversation', async () => {
+    const res = await requestWithMethod(port, 'DELETE', `/api/conversations/${conversationId}`);
+    if (res.status !== 204) throw new Error(`expected 204, got ${res.status}`);
+    const after = await getJson(port, `/api/conversations/${conversationId}`);
+    if (after.status !== 404) throw new Error(`expected 404 after delete, got ${after.status}`);
+  });
+
+  await step('final clean shutdown', () => {
     const c = child;
     if (!c) throw new Error('server never started');
     return new Promise<string>((resolve, reject) => {

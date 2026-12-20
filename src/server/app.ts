@@ -6,16 +6,21 @@ import { AppError } from './errors.js';
 import type { Logger } from './logger.js';
 import { healthRouter } from './routes/health.js';
 import { modelsRouter } from './routes/models.js';
+import { conversationsRouter } from './routes/conversations.js';
 import type { ChatProvider } from './providers/types.js';
 import { generationsRouter } from './generations/routes.js';
-import type { GenerationManager } from './generations/manager.js';
+import type { GenerationRouteDeps } from './generations/routes.js';
+import type { ConversationStore } from './storage/conversations.js';
 
 export interface CreateAppOptions {
   config: Config;
   logger?: Logger;
   jsonLimit?: string;
   provider?: ChatProvider | null;
-  generations?: GenerationManager | null;
+  generations?: GenerationRouteDeps | null;
+  store?: ConversationStore | null;
+  /** Resolves the acting user id (config in Phase 3, session in Phase 4). */
+  userId?: () => string;
 }
 
 /**
@@ -28,7 +33,7 @@ function errorBody(code: ErrorCode, message: string, details?: Record<string, un
 }
 
 export function createApp(options: CreateAppOptions) {
-  const { config, logger, provider, generations } = options;
+  const { config, logger, provider, generations, store } = options;
   const app = express();
 
   app.disable('x-powered-by');
@@ -36,6 +41,10 @@ export function createApp(options: CreateAppOptions) {
 
   app.use('/api', healthRouter(config));
   app.use('/api/models', modelsRouter(provider ?? null));
+  const userId = options.userId ?? (() => '00000000-0000-0000-0000-000000000000');
+  if (store) {
+    app.use('/api/conversations', conversationsRouter(store, userId));
+  }
   if (generations) {
     app.use('/api/generations', generationsRouter(generations));
   }
@@ -49,6 +58,11 @@ export function createApp(options: CreateAppOptions) {
   const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     if (err instanceof AppError) {
       res.status(err.status).json(err.toBody());
+      return;
+    }
+    // Invalid identifiers rejected by the path module (INV-12) never leak.
+    if (err && typeof err === 'object' && err instanceof Error && err.name === 'PathError') {
+      res.status(400).json(errorBody(ErrorCode.VALIDATION, 'Invalid resource identifier'));
       return;
     }
     // Body-parser signals request-entity-too-large with status 413.

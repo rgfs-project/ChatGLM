@@ -6,8 +6,8 @@
 
 ## Status
 
-**Current phase**: Phase 2 — llama.cpp and Chat (complete)
-**Next phase**: Phase 3 — Persistent Conversations
+**Current phase**: Phase 3 — Persistent Conversations (complete)
+**Next phase**: Phase 4 — Auth and Multiuser
 
 ## System Overview
 
@@ -61,8 +61,30 @@ variable with safe defaults.
 
 ## Storage Layout
 
-**Status**: N/A until Phase 3. `data/` exists as a boundary; nothing writes to
-it yet.
+**Status**: Phase 3.
+
+- Canonical conversations: `data/<user-uuid>/chats/<conversation-uuid>.md`
+  (`formatVersion: 1`; parser `src/server/markdown/parser.ts`, pure serializer
+  `src/server/markdown/serializer.ts`).
+- Derived index: `data/<user-uuid>/index/chats.json` — entries
+  `{id, title, createdAt, updatedAt, messageCount, malformed}`; process-wide
+  write queue; atomic replacement; rebuilt at startup when missing, unparseable,
+  or dirty; manual rebuild via `npm run index:rebuild` (INV-11).
+- Central path module (`src/server/storage/paths.ts`): only validated canonical
+  UUIDs; every resolved path asserted inside DATA_DIR (INV-12).
+- Atomic durable writes (`src/server/storage/fsutil.ts`): temp file → fsync →
+  rename → dir-fsync where supported (documented Windows limitation); startup
+  cleanup of stale temp files only.
+- Locks (`src/server/storage/locks.ts`): per-conversation, per-attachment,
+  registry, and per-user index queues; every canonical mutation holds the
+  conversation lock.
+- Identity: `LOCAL_USER_ID` (validated at boot) until Phase 4 (INV-14).
+- Malformed conversations: never repaired or modified; listed `malformed: true`;
+  GET/PATCH → `CONVERSATION_MALFORMED`; DELETE allowed (INV-10).
+- Prompt assembly (`src/server/storage/prompt.ts`): server-side from canonical
+  storage only; system first; reasoning never sent back; empty assistant bodies
+  skipped; context budget with conservative ≥1 token/3 bytes estimate; oldest
+  non-system whole-message truncation; `CONTEXT_TOO_LARGE` guard.
 
 ## Generation Lifecycle
 
@@ -117,14 +139,14 @@ name the invariant id in their title.
 | INV-04 | Provider credentials never reach browser | 2 | `src/server/providers/llamacpp.ts` (normalized errors, no upstream bodies) | `src/server/generations.test.ts` |
 | INV-05 | Generation reaches exactly one terminal state | 2 | `src/server/generations/manager.ts` guarded `finish()` | `src/server/generations.test.ts` |
 | INV-06 | SSE disconnect never cancels generation | 2 | `src/server/generations/routes.ts` (disconnect unsubscribes only) | `src/server/generations.test.ts` |
-| INV-07 | Assistant message written exactly once | 3 | Pending | Pending |
-| INV-08 | User message durable before 202 | 3 | Pending | Pending |
-| INV-09 | formatVersion: 1 round-trips exactly | 3 | Pending | Pending |
-| INV-10 | Malformed conversations never modified | 3 | Pending | Pending |
-| INV-11 | Index is derived: deleting it loses nothing | 3 | Pending | Pending |
-| INV-12 | No request-controlled paths; all inside DATA_DIR | 3 | Pending | Pending |
-| INV-13 | At most one non-terminal generation per conversation | 3 | Pending | Pending |
-| INV-14 | Identity from server-side state only | 3 | Pending | Pending |
+| INV-07 | Assistant message written exactly once | 3 | `generations/manager.ts` finish() → `appendAssistantMessage` (done emitted after the write settles) | `src/server/integration.test.ts` |
+| INV-08 | User message durable before 202 | 3 | `generations/routes.ts` (durable append under the conversation lock) | `src/server/integration.test.ts` |
+| INV-09 | formatVersion: 1 round-trips exactly | 3 | `markdown/parser.ts` + `markdown/serializer.ts` | `src/server/markdown/markdown.test.ts` |
+| INV-10 | Malformed conversations never modified | 3 | `storage/conversations.ts` (typed malformed result; delete-only) | `src/server/storage/store.test.ts` |
+| INV-11 | Index is derived: deleting it loses nothing | 3 | `storage/conversations.ts` (rebuild from canonical Markdown) | `src/server/storage/store.test.ts` |
+| INV-12 | No request-controlled paths; all inside DATA_DIR | 3 | `storage/paths.ts` (validated UUIDs; containment asserts) | `src/server/storage/store.test.ts` |
+| INV-13 | At most one non-terminal generation per conversation | 3 | `generations/manager.ts` (activeByConversation) + route lock | `src/server/integration.test.ts` |
+| INV-14 | Identity from server-side state only | 3 | `config.ts` LOCAL_USER_ID (server-side config only) | `src/server/storage/store.test.ts` |
 | INV-15 | Cross-user access → 404 | 4 | Pending | Pending |
 | INV-16 | CSRF token on state-changing routes | 4 | Pending | Pending |
 | INV-17 | Privilege reduction revokes sessions | 4 | Pending | Pending |

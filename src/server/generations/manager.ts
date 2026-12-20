@@ -17,11 +17,34 @@ export interface GenerationManagerOptions {
   retentionMs: number;
   maxGenerations: number;
   onEvict?: (generationId: string) => void;
+  /** Called (fire-and-forget) when a generation must be persisted; provided
+   * by the storage-integrated composition (Phase 3+). */
+  logger?: { warn: (msg: string, fields?: Record<string, unknown>) => void };
+}
+
+export interface TerminalResult {
+  state: Extract<GenerationState, 'completed' | 'cancelled' | 'failed' | 'timed_out'>;
+  content: string;
+  reasoning: string;
+  error?: string;
+}
+
+export interface StartOptions {
+  conversationId?: string;
+  generationId?: string;
+  assistantMessageId?: string;
+  userMessageId?: string;
+  model: string;
+  messages: ProviderChatMessage[];
+  /** Exactly-once canonical persistence hook (INV-07). */
+  onTerminal?: (result: TerminalResult) => Promise<void>;
 }
 
 interface GenerationRecord {
   id: string;
   assistantMessageId: string;
+  userMessageId?: string;
+  conversationId?: string;
   model: string;
   state: GenerationState;
   content: string;
@@ -34,6 +57,7 @@ interface GenerationRecord {
   cancelRequested: boolean;
   timedOut: boolean;
   observers: Set<(e: GenerationEvent) => void>;
+  onTerminal?: StartOptions['onTerminal'];
 }
 
 const TERMINAL: ReadonlySet<GenerationState> = new Set([
@@ -48,13 +72,15 @@ export function isTerminal(state: GenerationState): boolean {
 }
 
 /**
- * In-memory, server-owned generation lifecycle (Phase 2).
+ * In-memory, server-owned generation lifecycle.
  * pending → streaming → exactly one terminal state (INV-05). The guarded
  * transition function is the only way to a terminal state; late provider
- * chunks after a terminal state are dropped.
+ * chunks after a terminal state are dropped. At most one non-terminal
+ * generation per conversation (INV-13).
  */
 export class GenerationManager {
   private readonly generations = new Map<string, GenerationRecord>();
+  private readonly activeByConversation = new Map<string, string>();
   private readonly opts: GenerationManagerOptions;
 
   constructor(opts: GenerationManagerOptions) {
@@ -65,13 +91,8 @@ export class GenerationManager {
     }
   }
 
-  async create(
-    model: string,
-    messages: ProviderChatMessage[],
-  ): Promise<{ id: string; assistantMessageId: string }> {
-    if (typeof model !== 'string' || model.length === 0) {
-      throw new AppError(ErrorCode.VALIDATION, 'A model is required for every generation');
-    }
+  /** Validates the model against the provider's discovered list. */
+  async validateModel(model: string): Promise<void> {
     let models: string[];
     try {
       models = await this.opts.provider.listModels();
@@ -82,11 +103,39 @@ export class GenerationManager {
     if (!models.includes(model)) {
       throw new AppError(ErrorCode.MODEL_NOT_FOUND, 'Unknown model');
     }
+  }
 
+  /** True while a non-terminal generation exists for the conversation. */
+  hasActiveGeneration(conversationId: string): boolean {
+    const id = this.activeByConversation.get(conversationId);
+    if (!id) return false;
+    const gen = this.generations.get(id);
+    return gen !== undefined && !isTerminal(gen.state);
+  }
+
+  /** Phase 2-style entry point: validate, then start. */
+  async create(opts: StartOptions): Promise<{ id: string; assistantMessageId: string }> {
+    await this.validateModel(opts.model);
+    return this.start(opts);
+  }
+
+  /**
+   * Registers and runs a generation. Registration is synchronous, so callers
+   * holding the conversation lock get INV-13 for free.
+   */
+  start(opts: StartOptions): { id: string; assistantMessageId: string } {
+    if (opts.conversationId && this.hasActiveGeneration(opts.conversationId)) {
+      throw new AppError(
+        ErrorCode.GENERATION_IN_PROGRESS,
+        'A generation is already in progress for this conversation',
+      );
+    }
     const gen: GenerationRecord = {
-      id: uuid(),
-      assistantMessageId: uuid(),
-      model,
+      id: opts.generationId ?? uuid(),
+      assistantMessageId: opts.assistantMessageId ?? uuid(),
+      userMessageId: opts.userMessageId,
+      conversationId: opts.conversationId,
+      model: opts.model,
       state: 'pending',
       content: '',
       reasoning: '',
@@ -96,17 +145,20 @@ export class GenerationManager {
       cancelRequested: false,
       timedOut: false,
       observers: new Set(),
+      onTerminal: opts.onTerminal,
     };
     this.generations.set(gen.id, gen);
+    if (gen.conversationId) this.activeByConversation.set(gen.conversationId, gen.id);
     this.emit(gen, 'start', {
       generationId: gen.id,
       assistantMessageId: gen.assistantMessageId,
-      model,
+      ...(gen.userMessageId ? { userMessageId: gen.userMessageId } : {}),
+      model: gen.model,
       state: gen.state,
     });
     this.enforceCap();
     // Fire-and-forget; all failures land in the state machine.
-    void this.run(gen, messages);
+    void this.run(gen, opts.messages);
     return { id: gen.id, assistantMessageId: gen.assistantMessageId };
   }
 
@@ -158,6 +210,7 @@ export class GenerationManager {
         now - gen.terminalAt >= this.opts.retentionMs
       ) {
         this.generations.delete(id);
+        this.releaseConversation(gen);
         this.opts.onEvict?.(id);
         evicted++;
       }
@@ -167,6 +220,12 @@ export class GenerationManager {
 
   get size(): number {
     return this.generations.size;
+  }
+
+  private releaseConversation(gen: GenerationRecord): void {
+    if (gen.conversationId && this.activeByConversation.get(gen.conversationId) === gen.id) {
+      this.activeByConversation.delete(gen.conversationId);
+    }
   }
 
   private enforceCap(): void {
@@ -179,6 +238,7 @@ export class GenerationManager {
       const victim = terminals.shift();
       if (!victim) break;
       this.generations.delete(victim.id);
+      this.releaseConversation(victim);
       this.opts.onEvict?.(victim.id);
     }
   }
@@ -190,10 +250,6 @@ export class GenerationManager {
         gen.abort.abort();
       }
     }, this.opts.timeoutMs);
-
-    const finishAll = () => {
-      clearTimeout(timer);
-    };
 
     try {
       // pending → streaming (guarded; a cancel before start wins).
@@ -231,7 +287,7 @@ export class GenerationManager {
         this.finish(gen, 'failed', 'Generation failed');
       }
     } finally {
-      finishAll();
+      clearTimeout(timer);
     }
   }
 
@@ -244,7 +300,9 @@ export class GenerationManager {
 
   /**
    * The single guarded terminal transition (INV-05): exactly one terminal
-   * state is ever reached; every later call is dropped.
+   * state is ever reached; every later call is dropped. The `done` event is
+   * emitted after the canonical persistence hook settles, so observers never
+   * see `done` before the conversation file holds the assistant message.
    */
   private finish(
     gen: GenerationRecord,
@@ -255,10 +313,30 @@ export class GenerationManager {
     gen.state = state;
     gen.terminalAt = Date.now();
     if (error !== undefined && state === 'failed') gen.error = error;
-    this.emit(gen, 'done', {
+    this.releaseConversation(gen);
+    const doneData: Record<string, unknown> = {
       state: gen.state,
       ...(gen.error !== undefined ? { error: gen.error } : {}),
-    });
+    };
+    if (gen.onTerminal) {
+      const result: TerminalResult = {
+        state,
+        content: gen.content,
+        reasoning: gen.reasoning,
+        ...(gen.error !== undefined ? { error: gen.error } : {}),
+      };
+      void gen
+        .onTerminal(result)
+        .catch((err: unknown) => {
+          this.opts.logger?.warn('terminal_persist_failed', {
+            generationId: gen.id,
+            err: err instanceof Error ? err.message : String(err),
+          });
+        })
+        .finally(() => this.emit(gen, 'done', doneData));
+    } else {
+      this.emit(gen, 'done', doneData);
+    }
     return true;
   }
 

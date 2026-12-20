@@ -1,45 +1,122 @@
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
-import type { GenerationSnapshotDTO } from '@shared/types.js';
+import type { GenerationSnapshotDTO, StartGenerationDTO } from '@shared/types.js';
 import { ErrorCode } from '@shared/errors.js';
 import { AppError } from '../errors.js';
 import { parseBody, parseParams, UUID_RE } from '../validation.js';
 import { isTerminal, type GenerationEvent, type GenerationManager } from './manager.js';
+import type { ConversationStore } from '../storage/conversations.js';
+import { assemblePrompt } from '../storage/prompt.js';
+import { uuid } from '../util.js';
 
 const idParam = z.strictObject({ id: z.string().regex(UUID_RE) });
 
 const startSchema = z.strictObject({
+  conversationId: z.string().regex(UUID_RE),
   model: z.string().min(1).max(200),
-  messages: z
-    .array(
-      z.strictObject({
-        role: z.enum(['system', 'user', 'assistant']),
-        content: z
-          .string()
-          .min(1)
-          .max(128 * 1024),
-      }),
-    )
+  content: z
+    .string()
     .min(1)
-    .max(200),
+    .max(128 * 1024),
 });
 
 function sse(res: Response, id: number, event: string, data: unknown): void {
   res.write(`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
-export function generationsRouter(manager: GenerationManager): Router {
+export interface GenerationRouteDeps {
+  manager: GenerationManager;
+  store: ConversationStore;
+  /** Resolves the acting user id (config in Phase 3, session in Phase 4). */
+  userId: () => string;
+  contextTokens: number;
+  reservedOutputTokens: number;
+  /** Provider/model attribution recorded on assistant blocks (informational). */
+  providerId: () => string;
+  logger?: { warn: (msg: string, fields?: Record<string, unknown>) => void };
+}
+
+export function generationsRouter(deps: GenerationRouteDeps): Router {
   const router = Router();
 
-  router.post('/', (req, res, next) => {
+  router.post('/', async (req, res, next) => {
     try {
       const body = parseBody(startSchema, req);
-      void manager
-        .create(body.model, body.messages)
-        .then(({ id, assistantMessageId }) => {
-          res.status(202).json({ generationId: id, assistantMessageId });
-        })
-        .catch(next);
+      const userId = deps.userId();
+      const { conversationId, model, content } = body;
+
+      // Everything below runs under the conversation lock: parse →
+      // generation-in-progress → prompt budget → durable user message →
+      // start (registration is synchronous, so INV-13 holds).
+      const result = await deps.store.withConversationLock(userId, conversationId, async () => {
+        const r = await deps.store.get(userId, conversationId);
+        if (r.kind === 'missing') throw new AppError(ErrorCode.NOT_FOUND, 'Conversation not found');
+        if (r.kind === 'malformed') {
+          throw new AppError(
+            ErrorCode.CONVERSATION_MALFORMED,
+            'This conversation file is corrupted',
+          );
+        }
+        if (deps.manager.hasActiveGeneration(conversationId)) {
+          throw new AppError(
+            ErrorCode.GENERATION_IN_PROGRESS,
+            'A generation is already in progress for this conversation',
+          );
+        }
+        // The model is required and validated against the discovered list.
+        await deps.manager.validateModel(model);
+        const prompt = assemblePrompt(r.doc, content, {
+          contextTokens: deps.contextTokens,
+          reservedOutputTokens: deps.reservedOutputTokens,
+        });
+        const userMessageId = uuid();
+        const assistantMessageId = uuid();
+        const generationId = uuid();
+        // INV-08: durable before 202.
+        await deps.store.appendUserMessage(userId, conversationId, {
+          id: userMessageId,
+          content,
+        });
+        deps.manager.start({
+          conversationId,
+          generationId,
+          assistantMessageId,
+          userMessageId,
+          model,
+          messages: prompt.messages,
+          onTerminal: async (t) => {
+            // INV-07: exactly-once canonical write with the matching status.
+            const written = await deps.store.appendAssistantMessage(userId, conversationId, {
+              id: assistantMessageId,
+              status:
+                t.state === 'completed'
+                  ? 'complete'
+                  : t.state === 'cancelled'
+                    ? 'cancelled'
+                    : t.state === 'timed_out'
+                      ? 'timed_out'
+                      : 'failed',
+              provider: deps.providerId(),
+              model,
+              content: t.content,
+              reasoning: t.reasoning.length > 0 ? t.reasoning : undefined,
+            });
+            if (!written) {
+              // Conversation deleted mid-generation: discard and log, never
+              // resurrect.
+              deps.logger?.warn('assistant_write_discarded', { conversationId, generationId });
+            }
+          },
+        });
+        return { generationId, userMessageId, assistantMessageId };
+      });
+
+      const dto: StartGenerationDTO = {
+        generationId: result.generationId,
+        userMessageId: result.userMessageId,
+        assistantMessageId: result.assistantMessageId,
+      };
+      res.status(202).json(dto);
     } catch (err) {
       next(err);
     }
@@ -48,7 +125,7 @@ export function generationsRouter(manager: GenerationManager): Router {
   router.get('/:id', (req, res, next) => {
     try {
       const { id } = parseParams(idParam, req);
-      const snap = manager.snapshot(id);
+      const snap = deps.manager.snapshot(id);
       if (!snap) throw new AppError(ErrorCode.GENERATION_NOT_FOUND, 'Generation not found');
       res.json(snap satisfies GenerationSnapshotDTO);
     } catch (err) {
@@ -59,7 +136,7 @@ export function generationsRouter(manager: GenerationManager): Router {
   router.post('/:id/cancel', (req, res, next) => {
     try {
       const { id } = parseParams(idParam, req);
-      const snap = manager.cancel(id);
+      const snap = deps.manager.cancel(id);
       if (!snap) throw new AppError(ErrorCode.GENERATION_NOT_FOUND, 'Generation not found');
       res.json(snap satisfies GenerationSnapshotDTO);
     } catch (err) {
@@ -85,7 +162,7 @@ export function generationsRouter(manager: GenerationManager): Router {
     let heartbeat: ReturnType<typeof setInterval> | null = null;
     // Late-bound: assigned once the generation is known to exist.
     let endStream: () => void = () => {};
-    const unsub = manager.attach(id, (e) => {
+    const unsub = deps.manager.attach(id, (e) => {
       if (!live) {
         buffered.push(e);
         return;
@@ -93,7 +170,7 @@ export function generationsRouter(manager: GenerationManager): Router {
       sse(res, e.seq, e.event, e.data);
       if (e.event === 'done') endStream();
     });
-    const snap = manager.snapshot(id);
+    const snap = deps.manager.snapshot(id);
     if (!snap || !unsub) {
       unsub?.();
       res

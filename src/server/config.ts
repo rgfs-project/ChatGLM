@@ -18,6 +18,11 @@ const ConfigSchema = z.object({
   // Phase 2: in-memory generation lifecycle bounds
   GENERATION_RETENTION_MS: z.coerce.number().int().min(1000).default(3600000),
   MAX_GENERATIONS: z.coerce.number().int().min(1).default(200),
+  // Phase 3: temporary single-user identity (replaced by sessions in Phase 4)
+  LOCAL_USER_ID: z
+    .string()
+    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    .default('00000000-0000-0000-0000-000000000000'),
 });
 
 export type Config = z.infer<typeof ConfigSchema> & {

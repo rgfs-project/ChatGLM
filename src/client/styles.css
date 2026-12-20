@@ -15,17 +15,135 @@ body {
   color: #1a1a1a;
 }
 
-.chat-page {
+.app-shell {
   height: 100%;
   display: flex;
+  min-width: 0;
+}
+
+/* Sidebar */
+.sidebar {
+  width: 280px;
+  flex-shrink: 0;
+  display: flex;
   flex-direction: column;
+  background: #f4f4f4;
+  padding: 12px;
+  gap: 8px;
+  min-height: 0;
+}
+
+.sidebar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.brand {
+  font-weight: 600;
+}
+
+.sidebar-head button,
+.conversation-list button {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  padding: 0;
+}
+
+.sidebar-head button {
+  font-size: 18px;
+  line-height: 1;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #e4e4e4;
+}
+
+.conversation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.conversation-list li {
+  display: flex;
+  align-items: stretch;
+  border-radius: 8px;
+}
+
+.conversation-list li.active {
+  background: #e4e4e4;
+}
+
+.convo-open {
+  flex: 1;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.convo-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.convo-meta {
+  font-size: 12px;
+  color: #666666;
+}
+
+.convo-actions {
+  display: none;
+  align-items: center;
+  padding-right: 8px;
+  gap: 6px;
+}
+
+.conversation-list li:hover .convo-actions {
+  display: inline-flex;
+}
+
+.convo-actions button {
+  font-size: 13px;
+  color: #666666;
+  padding: 6px;
+}
+
+/* Chat pane */
+.chat-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   padding: 16px;
   gap: 12px;
 }
 
-.chat-page h1 {
-  font-size: 18px;
-  margin: 0;
+.transcript {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.empty-state {
+  margin: auto;
 }
 
 .muted {
@@ -37,16 +155,7 @@ body {
 .error-text {
   color: #b02020;
   margin: 0;
-}
-
-.transcript {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 4px 0;
+  font-size: 13px;
 }
 
 .msg-user {
@@ -91,7 +200,7 @@ body {
   margin: 0;
 }
 
-.status-completed {
+.status-complete {
   color: #1a7a3a;
 }
 .status-cancelled,
@@ -105,6 +214,7 @@ body {
   color: #946200;
 }
 
+/* Composer */
 .composer {
   display: flex;
   gap: 8px;
@@ -146,8 +256,4 @@ body {
 
 .composer .stop-btn {
   background: #b02020;
-}
-
-.generating-hint {
-  text-align: center;
 }
