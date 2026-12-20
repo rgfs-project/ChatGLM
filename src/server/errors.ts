@@ -31,6 +31,15 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
 };
 
 /**
+ * Attaches a Retry-After hint (seconds, set by the error responder) to a
+ * RATE_LIMITED error. Shared by auth, generation, upload, and admin rate
+ * limiting (Phase 12).
+ */
+export function withRetryAfter(err: AppError, retryAfterMs: number): AppError {
+  return new AppError(err.code, err.message, { ...err.details, retryAfterMs });
+}
+
+/**
  * Application error. `message` must be human-readable and safe (no stack
  * traces, paths, upstream bodies, or secrets). `details` is optional and
  * equally safe.

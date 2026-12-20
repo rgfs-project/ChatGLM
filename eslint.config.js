@@ -33,6 +33,15 @@ export default tseslint.config(
     },
   },
   {
+    // The load test is a plain Node script (no build step).
+    files: ['scripts/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+      },
+    },
+  },
+  {
     files: ['src/**/*.ts', 'src/**/*.tsx'],
     rules: {
       'no-console': 'error',

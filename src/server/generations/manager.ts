@@ -24,6 +24,11 @@ export interface GenerationManagerOptions {
   timeoutMs: number;
   retentionMs: number;
   maxGenerations: number;
+  /** Phase 12: max non-terminal generations per user (RATE_LIMITED beyond). */
+  maxPerUser?: number;
+  /** Phase 12: provider response cap per generation (content+reasoning
+   *  bytes) — a runaway provider is failed, never buffered unbounded. */
+  maxResponseBytes?: number;
   /** Ring buffer bound per generation for Last-Event-ID replay (INV-20). */
   replayEvents?: number;
   /** Phase 6 checkpoint hooks; omit to run without checkpoints. */
@@ -128,6 +133,15 @@ export class GenerationManager {
     return gen !== undefined && !isTerminal(gen.state);
   }
 
+  /** Phase 12: how many non-terminal generations the user has running. */
+  activeCountFor(ownerId: string): number {
+    let n = 0;
+    for (const gen of this.generations.values()) {
+      if (gen.ownerId === ownerId && !isTerminal(gen.state)) n += 1;
+    }
+    return n;
+  }
+
   /**
    * Registers and runs a generation. Registration is synchronous, so callers
    * holding the conversation lock get INV-13 for free.
@@ -137,6 +151,18 @@ export class GenerationManager {
       throw new AppError(
         ErrorCode.GENERATION_IN_PROGRESS,
         'A generation is already in progress for this conversation',
+      );
+    }
+    // Phase 12: per-user concurrency cap (registration is synchronous, so
+    // the check inside start keeps the cap exact under the conversation lock).
+    if (
+      opts.ownerId !== undefined &&
+      this.opts.maxPerUser !== undefined &&
+      this.activeCountFor(opts.ownerId) >= this.opts.maxPerUser
+    ) {
+      throw new AppError(
+        ErrorCode.RATE_LIMITED,
+        'Too many concurrent generations for this account',
       );
     }
     const gen: GenerationRecord = {
@@ -372,6 +398,16 @@ export class GenerationManager {
           onChunk: (chunk) => {
             // INV-05: late chunks after a terminal state are dropped.
             if (isTerminal(gen.state)) return;
+            // Phase 12: provider response cap — a runaway provider is
+            // failed (never buffered without bound).
+            const cap = this.opts.maxResponseBytes;
+            if (
+              cap !== undefined &&
+              Buffer.byteLength(gen.content + gen.reasoning, 'utf8') >= cap
+            ) {
+              gen.abort.abort();
+              throw new ProviderFailure('error', 'Provider response exceeded the size cap');
+            }
             const data: Record<string, unknown> = {};
             if (chunk.content !== undefined && chunk.content.length > 0) {
               gen.content += chunk.content;

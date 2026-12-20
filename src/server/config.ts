@@ -71,6 +71,28 @@ const ConfigSchema = z.object({
     .int()
     .min(1000)
     .default(24 * 3600 * 1000),
+  // Phase 12: hardening limits (per process, not distributed).
+  GENERATION_START_LIMIT: z.coerce.number().int().min(1).default(30),
+  GENERATION_START_WINDOW_MS: z.coerce.number().int().min(1000).default(300_000),
+  GENERATION_MAX_PER_USER: z.coerce.number().int().min(1).default(3),
+  UPLOAD_LIMIT: z.coerce.number().int().min(1).default(30),
+  UPLOAD_WINDOW_MS: z.coerce.number().int().min(1000).default(300_000),
+  ADMIN_MUTATION_LIMIT: z.coerce.number().int().min(1).default(120),
+  ADMIN_MUTATION_WINDOW_MS: z.coerce.number().int().min(1000).default(300_000),
+  SSE_MAX_PER_USER: z.coerce.number().int().min(1).default(100),
+  SSE_MAX_GLOBAL: z.coerce.number().int().min(1).default(500),
+  GENERATION_MAX_RESPONSE_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .default(1024 * 1024),
+  PROVIDER_READ_CAP_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .default(2 * 1024 * 1024),
+  ATTACHMENT_MAX_PIXELS: z.coerce.number().int().min(1).default(32_000_000),
+  ATTACHMENT_MAX_SIDE: z.coerce.number().int().min(1).default(8192),
 });
 
 export type Config = z.infer<typeof ConfigSchema> & {

@@ -10,6 +10,83 @@ import { ErrorCode } from '@shared/errors.js';
 
 export type AttachmentKind = 'image' | 'text';
 
+/**
+ * Decompression-bomb guard (Phase 12): raster dimensions are read from the
+ * headers and anything beyond these limits is rejected BEFORE the image can
+ * ever be decoded by a browser. 8192 px per side, 32 MP total.
+ */
+export const MAX_IMAGE_SIDE = 8192;
+export const MAX_IMAGE_PIXELS = 32_000_000;
+
+/** Reads raster dimensions from the head bytes; null when not determinable. */
+export function imageDimensions(bytes: Buffer): { width: number; height: number } | null {
+  // PNG: IHDR width/height at offsets 16..24 (big-endian).
+  if (bytes.length >= 24 && bytes.subarray(0, 8).equals(PNG_MAGIC)) {
+    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  }
+  // GIF: logical screen descriptor at 6..10 (little-endian).
+  if (
+    bytes.length >= 10 &&
+    (bytes.subarray(0, 6).equals(GIF87A) || bytes.subarray(0, 6).equals(GIF89A))
+  ) {
+    return { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
+  }
+  // WebP: VP8X (extended) canvas at 24..30 (24-bit LE minus 1), or the
+  // lossy VP8 keyframe / lossless VP8L dimension encoding.
+  if (bytes.length >= 30 && bytes.subarray(0, 4).toString('ascii') === 'RIFF') {
+    const fourcc = bytes.subarray(12, 16).toString('ascii');
+    if (fourcc === 'VP8X') {
+      const w = 1 + bytes.readUIntLE(24, 3);
+      const h = 1 + bytes.readUIntLE(27, 3);
+      return { width: w, height: h };
+    }
+    if (fourcc === 'VP8 ' && bytes.length >= 30) {
+      // Lossy: frame tag at 20 (3 bytes LE), then 3-byte start code 9d 01 2a,
+      // then 16-bit width/height (14 bits + 2 flag bits each).
+      const w = bytes.readUInt16LE(26) & 0x3fff;
+      const h = bytes.readUInt16LE(28) & 0x3fff;
+      return { width: w, height: h };
+    }
+    if (fourcc === 'VP8L' && bytes.length >= 25) {
+      // Lossless: signature 0x2f at 20, then 14-bit width-1 / height-1 packed.
+      if (bytes[20] !== 0x2f) return null;
+      const bits = bytes.readUInt32LE(21);
+      const w = (bits & 0x3fff) + 1;
+      const h = ((bits >> 14) & 0x3fff) + 1;
+      return { width: w, height: h };
+    }
+  }
+  // JPEG: scan for a SOFn (start-of-frame) marker with the dimensions.
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) {
+        i += 1;
+        continue;
+      }
+      const marker = bytes[i + 1];
+      if (marker === undefined || marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd9)) {
+        i += 2;
+        continue;
+      }
+      const len = bytes.readUInt16BE(i + 2);
+      // SOF0-SOF15 except DHT (C4), JPG (C8), DAC (CC).
+      if (
+        marker >= 0xc0 &&
+        marker <= 0xcf &&
+        marker !== 0xc4 &&
+        marker !== 0xc8 &&
+        marker !== 0xcc
+      ) {
+        if (i + 9 > bytes.length) return null;
+        return { height: bytes.readUInt16BE(i + 5), width: bytes.readUInt16BE(i + 7) };
+      }
+      i += 2 + len;
+    }
+  }
+  return null;
+}
+
 export interface SniffedType {
   kind: AttachmentKind;
   mediaType: string;
@@ -206,6 +283,21 @@ export function sniffAttachment(
 
   const raster = isRaster(bytes);
   if (raster !== null) {
+    // Decompression-bomb guard: read the header dimensions and reject
+    // anything a browser would decode into absurd memory.
+    const dims = imageDimensions(bytes);
+    if (dims !== null) {
+      if (
+        dims.width > MAX_IMAGE_SIDE ||
+        dims.height > MAX_IMAGE_SIDE ||
+        dims.width * dims.height > MAX_IMAGE_PIXELS
+      ) {
+        throw new AppError(
+          ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+          'This image is too large to be used safely',
+        );
+      }
+    }
     // Bytes win (INV-27): a mislabeled but genuine raster is accepted with
     // its sniffed type. A claimed image that is NOT a raster fails below.
     return { kind: 'image', mediaType: raster, ext: RASTER_TYPES.get(raster)! };

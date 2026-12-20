@@ -140,10 +140,20 @@ export class LlamaCppProvider implements ChatProvider {
   }
 }
 
-function readAll(stream: AsyncIterable<Buffer>): Promise<string> {
+function readAll(stream: AsyncIterable<Buffer>, capBytes = 2 * 1024 * 1024): Promise<string> {
   const chunks: Buffer[] = [];
+  let total = 0;
   return (async () => {
-    for await (const c of stream) chunks.push(c as Buffer);
+    for await (const c of stream) {
+      total += (c as Buffer).length;
+      // Phase 12: provider response size cap — a hostile/huge model list or
+      // tokenize response is a normalized provider failure, never unbounded
+      // buffering.
+      if (total > capBytes) {
+        throw new ProviderFailure('error', 'Provider response exceeded the size cap');
+      }
+      chunks.push(c as Buffer);
+    }
     return Buffer.concat(chunks).toString('utf8');
   })();
 }

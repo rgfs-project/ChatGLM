@@ -15,7 +15,7 @@ import { UserStore } from './auth/users.js';
 import { SessionStore } from './auth/sessions.js';
 import { RateLimiter } from './auth/rateLimit.js';
 import { resolve } from 'node:path';
-import type { Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
 
 const config = loadConfig();
 const logger: Logger = createLogger(config.LOG_LEVEL);
@@ -52,6 +52,9 @@ const manager = new GenerationManager({
   timeoutMs: config.PROVIDER_TIMEOUT_MS,
   retentionMs: config.GENERATION_RETENTION_MS,
   maxGenerations: config.MAX_GENERATIONS,
+  // Phase 12: per-user concurrency + provider response caps.
+  maxPerUser: config.GENERATION_MAX_PER_USER,
+  maxResponseBytes: config.GENERATION_MAX_RESPONSE_BYTES,
   replayEvents: config.SSE_REPLAY_EVENTS,
   checkpoint: {
     intervalMs: config.GENERATION_CHECKPOINT_MS,
@@ -155,7 +158,9 @@ try {
   });
   process.exit(1);
 }
-const server: Server = app.listen(config.PORT, () => {
+// Phase 12: explicit header size cap (Node's default, made intentional —
+// oversized request headers are rejected before any route runs).
+const server: Server = createServer({ maxHeaderSize: 16 * 1024 }, app).listen(config.PORT, () => {
   logger.info('server_started', { port: config.PORT, env: config.NODE_ENV });
 });
 

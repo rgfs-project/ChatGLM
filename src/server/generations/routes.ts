@@ -5,6 +5,7 @@ import { ErrorCode } from '@shared/errors.js';
 import { AppError } from '../errors.js';
 import { parseBody, parseParams, UUID_RE } from '../validation.js';
 import { isTerminal, type GenerationEvent, type GenerationManager } from './manager.js';
+import type { SseConnectionLimiter } from './sseLimiter.js';
 import type { ConversationStore } from '../storage/conversations.js';
 import { assemblePrompt, type PromptAttachment } from '../storage/prompt.js';
 import type { AttachmentStore, AttachmentLimits, AttachmentMeta } from '../attachments/store.js';
@@ -50,6 +51,8 @@ export interface GenerationRouteDeps {
     store: AttachmentStore;
     limits: () => AttachmentLimits;
   };
+  /** Phase 12: concurrent SSE connection caps (per user + global). */
+  sseLimiter?: SseConnectionLimiter;
   logger?: { warn: (msg: string, fields?: Record<string, unknown>) => void };
 }
 
@@ -294,6 +297,27 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
         .json({ error: { code: ErrorCode.GENERATION_NOT_FOUND, message: 'Generation not found' } });
       return;
     }
+    // Phase 12: connection caps. Acquire synchronously so the cap is exact
+    // even under reconnect storms; released exactly once on every close path.
+    let released = false;
+    const releaseOnce = (): void => {
+      if (released) return;
+      released = true;
+      deps.sseLimiter?.release(ownerId);
+    };
+    if (deps.sseLimiter) {
+      try {
+        deps.sseLimiter.acquire(ownerId);
+      } catch (err) {
+        const status = err instanceof AppError ? err.status : 500;
+        const body =
+          err instanceof AppError
+            ? err.toBody()
+            : { error: { code: 'INTERNAL', message: 'Stream rejected' } };
+        res.status(status).json(body);
+        return;
+      }
+    }
 
     // Last-Event-ID reconnect (INV-20): inside the replay window → replay the
     // missing events; outside/unknown → one resync with the full snapshot.
@@ -320,6 +344,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
     const snap = deps.manager.snapshotFor(ownerId, id);
     if (!snap || !unsub) {
       unsub?.();
+      releaseOnce();
       res
         .status(404)
         .json({ error: { code: ErrorCode.GENERATION_NOT_FOUND, message: 'Generation not found' } });
@@ -328,6 +353,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
     endStream = () => {
       if (heartbeat) clearInterval(heartbeat);
       unsub();
+      releaseOnce();
       res.end();
     };
 
@@ -412,8 +438,10 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
     heartbeat.unref?.();
     req.on('close', () => {
       if (heartbeat) clearInterval(heartbeat);
-      // INV-06: a disconnect never cancels the generation — only this observer goes away.
+      // INV-06: a disconnect never cancels the generation — only this
+      // observer goes away. Phase 12: the stream slot is released.
       unsub();
+      releaseOnce();
     });
   });
 

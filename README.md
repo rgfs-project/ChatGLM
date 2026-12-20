@@ -96,6 +96,8 @@ and `PROVIDER_HOST_ALLOWLIST` in `.env.example`).
 
 All persistent state lives under `data/`. Back up the entire directory — that includes uploaded attachments (`data/<user-uuid>/attachments/`), which are part of a user's data and have no other copy; `index/` and `users.index.json` are derived and rebuildable. Single-process deployment only: no multi-host coordination is supported.
 
+Use `scripts/backup.sh` (optionally encrypted with `age` via `AGE_RECIPIENT`) and `scripts/restore.sh` to restore into a fresh `DATA_DIR`; the full procedure — what to include, consistency requirements (stop the server first), and that archives contain secrets — is documented in [SECURITY.md](SECURITY.md). A backup → restore round trip is covered by automated tests.
+
 ```
 data/
 ├── <user-uuid>/

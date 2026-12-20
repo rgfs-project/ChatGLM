@@ -28,6 +28,7 @@
     "user:create": "tsx scripts/user-create.ts",
     "user:status": "tsx scripts/user-status.ts",
     "verify": "tsx scripts/verify.ts",
+    "test:load": "node scripts/load-test.mjs",
     "test:e2e": "npm run build && playwright test"
   },
   "dependencies": {

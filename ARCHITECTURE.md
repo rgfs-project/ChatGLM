@@ -396,12 +396,32 @@ exactly one entry.
   (`attachmentLimits`, same env-default/file-wins layering as
   `registrationMode`).
 
-## Security
+## Security (Phase 12)
 
-**Status**: Basic hardening present (no `x-powered-by`, JSON body limits,
-error-leak prevention) plus Phase 4 auth hardening (argon2id, hashed session
-tokens, CSRF, same-origin checks, auth rate limits). Full security pass in
-Phase 12.
+**Status**: Hardened. Full review with per-area evidence in `SECURITY.md`;
+every claim is backed by a test in `src/server/security.test.ts`.
+
+- **Headers** (`src/server/security/headers.ts`): strict CSP
+  (`default-src 'self'`, `script-src 'self'` — never `unsafe-inline` scripts,
+  `object-src 'none'`, `frame-ancestors 'none'`), `Referrer-Policy`,
+  `Permissions-Policy`, `nosniff`, `X-Frame-Options`, COOP on every response.
+  Development relaxes only Vite HMR needs in a clearly separated branch.
+- **Rate limiting** (INV-29 + Phase 12, per process): login (per IP + per
+  username), register (per IP), password change, generation start (per user),
+  uploads (per user), admin mutations (per admin) — `RATE_LIMITED` with
+  `Retry-After`.
+- **Resource caps**: concurrent generations per user (manager `maxPerUser`),
+  SSE streams per user (100) and global (500) (`generations/sseLimiter.ts`,
+  exact release on every close path), provider response size caps (model
+  list 2 MB, generation content 1 MB), JSON 1 MB, multipart by the
+  file-size cap, request headers 16 KB (`createServer maxHeaderSize`).
+- **Upload hardening**: pixel-dimension limits (decompression bombs rejected
+  before decode) in `attachments/sniff.ts` on top of the Phase 11 sniffing.
+- **Backup/restore**: `scripts/backup.sh` (tar, optional `age` encryption) +
+  `scripts/restore.sh`; restore round trip tested; derived state excluded
+  and rebuilt (INV-11). See SECURITY.md.
+- **Load testing**: `npm run test:load` (plain Node; scenarios, results, and
+  breaking points documented in SECURITY.md).
 
 ## Invariant Register
 

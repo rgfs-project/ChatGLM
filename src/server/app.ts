@@ -25,11 +25,14 @@ import { authRouter } from './auth/routes.js';
 import type { UserStore } from './auth/users.js';
 import type { SessionStore } from './auth/sessions.js';
 import { requireAuth, requireCsrf, requireAdmin } from './auth/middleware.js';
+import { securityHeaders } from './security/headers.js';
+import { SseConnectionLimiter } from './generations/sseLimiter.js';
+import { RateLimiter } from './auth/rateLimit.js';
+import { withRetryAfter } from './errors.js';
 import { adminRouter } from './routes/admin.js';
 import type { SettingsStore } from './admin/settings.js';
 import type { AuditLog } from './admin/audit.js';
 import { createLogger } from './logger.js';
-import type { RateLimiter } from './auth/rateLimit.js';
 
 export interface AuthDeps {
   users: UserStore;
@@ -78,8 +81,52 @@ export function createApp(options: CreateAppOptions) {
 
   app.disable('x-powered-by');
   app.use(express.json({ limit: options.jsonLimit ?? '1mb' }) as RequestHandler);
+  // Phase 12: strict security headers on every response (production policy;
+  // dev relaxes only Vite HMR needs — see security/headers.ts).
+  app.use(securityHeaders({ isProduction: config.isProduction }) as RequestHandler);
 
   const userIdFor = options.userId ?? (() => '00000000-0000-0000-0000-000000000000');
+
+  // Phase 12: per-process rate limits beyond auth (INV-29 covers login/
+  // register/password). Single-process by design; not distributed.
+  const generationStartLimiter = new RateLimiter({
+    limit: config.GENERATION_START_LIMIT,
+    windowMs: config.GENERATION_START_WINDOW_MS,
+  });
+  const uploadLimiter = new RateLimiter({
+    limit: config.UPLOAD_LIMIT,
+    windowMs: config.UPLOAD_WINDOW_MS,
+  });
+  const adminMutationLimiter = new RateLimiter({
+    limit: config.ADMIN_MUTATION_LIMIT,
+    windowMs: config.ADMIN_MUTATION_WINDOW_MS,
+  });
+  const sseLimiter = new SseConnectionLimiter(config.SSE_MAX_PER_USER, config.SSE_MAX_GLOBAL);
+
+  /** Fixed-window limiter as middleware; scoped to `when` (default: all). */
+  const rateLimitBy =
+    (
+      limiter: RateLimiter,
+      keyOf: (req: Request) => string,
+      when?: (req: Request) => boolean,
+    ): RequestHandler =>
+    (req, _res, next) => {
+      if (when && !when(req)) {
+        next();
+        return;
+      }
+      const hit = limiter.hit(keyOf(req));
+      if (!hit.allowed) {
+        next(
+          withRetryAfter(
+            new AppError(ErrorCode.RATE_LIMITED, 'Too many requests. Try again later.'),
+            hit.retryAfterMs,
+          ),
+        );
+        return;
+      }
+      next();
+    };
 
   // ---- Public routes: health + auth (login/register/session status)
   app.use('/api', healthRouter(config));
@@ -146,6 +193,11 @@ export function createApp(options: CreateAppOptions) {
       app.use(
         '/api/attachments',
         ...guard,
+        rateLimitBy(
+          uploadLimiter,
+          (req) => req.auth!.userId,
+          (req) => req.method === 'POST',
+        ),
         attachmentsRouter({
           store: options.attachments,
           limits: options.attachmentLimits,
@@ -165,6 +217,8 @@ export function createApp(options: CreateAppOptions) {
               },
             }
           : {}),
+        // Phase 12: concurrent SSE stream caps (per user + global).
+        sseLimiter,
       };
       // Hidden models (Phase 9): a hidden (providerId, modelId) pair fails
       // validation for non-admins — enforced server-side, at generation
@@ -182,7 +236,16 @@ export function createApp(options: CreateAppOptions) {
           );
         };
       }
-      app.use('/api/generations', ...guard, generationsRouter(genDeps));
+      app.use(
+        '/api/generations',
+        ...guard,
+        rateLimitBy(
+          generationStartLimiter,
+          (req) => req.auth!.userId,
+          (req) => req.method === 'POST' && req.path === '/',
+        ),
+        generationsRouter(genDeps),
+      );
     }
     // Phase 9: admin surface — enforced here; UI hiding is cosmetic (INV-24).
     if (options.settings && options.audit && registry && store && generations) {
@@ -191,6 +254,12 @@ export function createApp(options: CreateAppOptions) {
         authn,
         requireCsrf,
         requireAdmin,
+        // Phase 12: admin mutations (non-GET) are rate-limited per admin.
+        rateLimitBy(
+          adminMutationLimiter,
+          (req) => req.auth!.userId,
+          (req) => req.method !== 'GET',
+        ),
         adminRouter({
           users: auth.users,
           sessions: auth.sessions,

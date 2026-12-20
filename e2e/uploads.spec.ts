@@ -53,8 +53,11 @@ test('pasting an image stages it and sends as a content part', async ({ page }) 
   await page.getByRole('button', { name: 'New chat' }).click();
   await page.locator('.composer-input').click();
   await page.evaluate(async (b64) => {
-    const blob = await (await fetch(`data:image/png;base64,${b64 as string}`)).blob();
-    const file = new File([blob], 'pasted.png', { type: 'image/png' });
+    // Decode without fetch (CSP forbids data: fetches): atob → bytes → File.
+    const bin = atob(b64 as string);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const file = new File([bytes], 'pasted.png', { type: 'image/png' });
     const dt = new DataTransfer();
     dt.items.add(file);
     // Chromium ignores ClipboardEventInit.clipboardData — a plain Event
