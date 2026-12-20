@@ -1,4 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  LogOut,
+  MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
+  Plus,
+  Trash2,
+  ArrowDown,
+  Square,
+  ArrowUp,
+} from 'lucide-react';
 import type {
   ConversationMessageDTO,
   ConversationSummaryDTO,
@@ -8,6 +20,13 @@ import type {
 import { api, ApiError, fetchSession } from './api.js';
 import type { SessionUser } from './Auth.js';
 import { ChangePasswordScreen, LoginScreen } from './Auth.js';
+import { Modal } from './Modal.js';
+import { Markdown } from './Markdown.js';
+import { ModelSelector, type ModelSelection } from './ModelSelector.js';
+import { ToastRegion, toast } from './toasts.js';
+import { useResource, scheduleIntentPrefetch, cancelIntentPrefetch } from './resource.js';
+import { focusFirstNav, focusMain, focusTranscript } from './focus.js';
+import { ScrollIntentController, type ScrollBox } from './scrollIntent.js';
 
 interface LiveGeneration {
   id: string;
@@ -15,11 +34,9 @@ interface LiveGeneration {
   content: string;
   reasoning: string;
   error?: string;
-}
-
-interface ModelSelection {
-  providerId: string;
-  model: string;
+  /** The id the server persists this reply under: retires the live block
+   * the moment the durable copy is painted, so text is never doubled. */
+  assistantMessageId?: string;
 }
 
 function isTerminal(state: GenerationState): boolean {
@@ -34,36 +51,103 @@ type AuthState =
 export function App() {
   const [auth, setAuth] = useState<AuthState>({ kind: 'unknown' });
   const [showChangePassword, setShowChangePassword] = useState(false);
-  const [groups, setGroups] = useState<ModelGroupDTO[]>([]);
-  const [selection, setSelection] = useState<ModelSelection | null>(null);
-  const [conversations, setConversations] = useState<ConversationSummaryDTO[]>([]);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ConversationMessageDTO[]>([]);
-  const [input, setInput] = useState('');
   const [live, setLive] = useState<LiveGeneration | null>(null);
-  const [error, setError] = useState('');
+  const [input, setInput] = useState('');
+  const [renaming, setRenaming] = useState<ConversationSummaryDTO | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [deleting, setDeleting] = useState<ConversationSummaryDTO | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
 
-  // Polite auto-scroll during streaming: only when the user is already near
-  // the bottom, and fully disabled under prefers-reduced-motion so the user
-  // keeps control of their scroll position (INV-31).
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  // Model selection: per conversation, falling back to the user's last.
+  const [lastModel, setLastModel] = useState<ModelSelection | null>(null);
+  const [modelByConversation, setModelByConversation] = useState<Record<string, ModelSelection>>(
+    {},
+  );
+
+  const modelsRes = useResource<{ groups: ModelGroupDTO[] }>(
+    auth.kind === 'authenticated' ? '/api/models' : null,
+  );
+  const conversationsRes = useResource<{ conversations: ConversationSummaryDTO[] }>(
+    auth.kind === 'authenticated' ? '/api/conversations' : null,
+  );
+  const conversationRes = useResource<{
+    messages: ConversationMessageDTO[];
+    activeGenerationId?: string;
+    malformed: boolean;
+  }>(activeId !== null ? `/api/conversations/${activeId}` : null);
+
+  const groups = useMemo(() => modelsRes.data?.groups ?? [], [modelsRes.data]);
+  const conversations = useMemo(
+    () => conversationsRes.data?.conversations ?? [],
+    [conversationsRes.data],
+  );
+
+  const selection: ModelSelection | null = useMemo(() => {
+    const perConvo = activeId !== null ? modelByConversation[activeId] : undefined;
+    if (
+      perConvo &&
+      groups.some((g) => g.providerId === perConvo.providerId && g.models.includes(perConvo.model))
+    ) {
+      return perConvo;
+    }
+    if (
+      lastModel &&
+      groups.some(
+        (g) => g.providerId === lastModel.providerId && g.models.includes(lastModel.model),
+      )
+    ) {
+      return lastModel;
+    }
+    const firstAvailable = groups.find((g) => g.status === 'available');
+    const firstModel = firstAvailable?.models[0];
+    return firstAvailable && firstModel
+      ? { providerId: firstAvailable.providerId, model: firstModel }
+      : null;
+  }, [activeId, modelByConversation, lastModel, groups]);
+
+  const selectModel = useCallback(
+    (s: ModelSelection) => {
+      setLastModel(s);
+      if (activeId !== null) {
+        setModelByConversation((m) => ({ ...m, [activeId]: s }));
+      }
+    },
+    [activeId],
+  );
+
+  /* ---------- scroll intent ---------- */
+
+  const [showJump, setShowJump] = useState(false);
+  const intentRef = useRef<ScrollIntentController | null>(null);
+  if (intentRef.current === null) {
+    intentRef.current = new ScrollIntentController(
+      () =>
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+      (visible) => setShowJump(visible),
+    );
+  }
+  const intent = intentRef.current;
+
+  const asBox = useCallback((): ScrollBox | null => transcriptRef.current, []);
+
+  const onTranscriptScroll = useCallback(() => {
     const el = transcriptRef.current;
-    if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-    if (nearBottom) el.scrollTop = el.scrollHeight;
-  }, [live?.content, live?.reasoning, messages.length]);
+    if (el) intent.userScroll(el);
+  }, [intent]);
 
-  const refreshConversations = () => {
-    api<{ conversations: ConversationSummaryDTO[] }>('/api/conversations')
-      .then((b) => setConversations(b.conversations))
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Request failed'));
-  };
+  // Content grew: auto-scroll only while the user is pinned to the bottom
+  // (and never under reduced motion — the user keeps scroll control).
+  useEffect(() => {
+    intent.contentGrew(asBox());
+  }, [live?.content, live?.reasoning, conversationRes.data, intent, asBox]);
+
+  /* ---------- auth ---------- */
 
   useEffect(() => {
-    // Resolve auth before rendering anything auth-dependent (no flash).
     fetchSession()
       .then((s) => {
         if (s.authenticated && s.user) setAuth({ kind: 'authenticated', user: s.user });
@@ -73,169 +157,176 @@ export function App() {
     return () => esRef.current?.close();
   }, []);
 
-  useEffect(() => {
-    if (auth.kind !== 'authenticated') return;
-    api<{ groups: ModelGroupDTO[] }>('/api/models')
-      .then((b) => {
-        setGroups(b.groups);
-        setSelection((prev) => {
-          if (
-            prev &&
-            b.groups.some((g) => g.providerId === prev.providerId && g.models.includes(prev.model))
-          ) {
-            return prev;
-          }
-          // Keep the conversation provider/model independent: default to the
-          // first model of the first available provider.
-          const firstAvailable = b.groups.find((g) => g.status === 'available');
-          const firstModel = firstAvailable?.models[0];
-          return firstAvailable && firstModel
-            ? { providerId: firstAvailable.providerId, model: firstModel }
-            : null;
-        });
-      })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Request failed'));
-    refreshConversations();
-  }, [auth.kind]);
-
-  const handleUnauthenticated = () => {
-    setAuth({ kind: 'unauthenticated' });
-    setActiveId(null);
-    setMessages([]);
-    setConversations([]);
-  };
-
   const wrap = <T,>(p: Promise<T>): Promise<T> =>
     p.catch((err: unknown) => {
       if (err instanceof ApiError && err.isUnauthenticated) handleUnauthenticated();
       throw err;
     });
 
-  /**
-   * Phase 6: observes a generation stream. Reconnects are the browser's
-   * job: EventSource re-sends Last-Event-ID and the server replays or
-   * resyncs (INV-20) — the client never deduplicates to compensate.
-   * `snapshot`/`resync` both carry the full state, reconciled by
-   * assistantMessageId.
-   */
-  const observe = (generationId: string) => {
-    esRef.current?.close();
-    setLive({ id: generationId, state: 'pending', content: '', reasoning: '' });
-    const es = new EventSource(`/api/generations/${generationId}/stream`);
-    esRef.current = es;
-    const replace = (snap: {
-      state: GenerationState;
-      content: string;
-      reasoning: string;
-      error?: string;
-    }) => {
-      setLive((prev) => {
-        if (prev && prev.id !== generationId) return prev;
-        return { id: generationId, ...snap };
-      });
-    };
-    es.addEventListener('snapshot', (e) => {
-      replace(JSON.parse((e as MessageEvent).data) as Parameters<typeof replace>[0]);
-    });
-    es.addEventListener('resync', (e) => {
-      // Full snapshot: replace the accumulated state, never merge.
-      replace(JSON.parse((e as MessageEvent).data) as Parameters<typeof replace>[0]);
-    });
-    es.addEventListener('delta', (e) => {
-      const d = JSON.parse((e as MessageEvent).data) as { content?: string; reasoning?: string };
-      setLive((prev) =>
-        prev && prev.id === generationId
-          ? {
-              ...prev,
-              content: prev.content + (d.content ?? ''),
-              reasoning: prev.reasoning + (d.reasoning ?? ''),
-            }
-          : prev,
-      );
-    });
-    es.addEventListener('done', (e) => {
-      const d = JSON.parse((e as MessageEvent).data) as { state: GenerationState; error?: string };
-      es.close();
-      esRef.current = null;
-      setLive((prev) =>
-        prev && prev.id === generationId ? { ...prev, state: d.state, error: d.error } : null,
-      );
-      refreshConversations();
-      if (activeId) openConversation(activeId);
-    });
-    es.onerror = () => {
-      // A dropped connection is retried by the browser with Last-Event-ID;
-      // do not close while the generation may still be running. Only stop
-      // once the connection failed permanently or the state is terminal.
-      if (es.readyState === EventSource.CLOSED) {
-        es.close();
-        if (esRef.current === es) esRef.current = null;
-        setLive((prev) => {
-          if (prev && prev.id === generationId && isTerminal(prev.state)) return prev;
-          // The generation record is gone server-side: drop the block and
-          // re-read the canonical conversation.
-          if (activeId) openConversation(activeId);
-          return null;
-        });
-      }
-    };
+  const handleUnauthenticated = () => {
+    setAuth({ kind: 'unauthenticated' });
+    setActiveId(null);
+    setLive(null);
   };
 
-  const openConversation = (id: string) => {
-    esRef.current?.close();
-    esRef.current = null;
-    setLive(null);
-    wrap(
-      api<{ messages: ConversationMessageDTO[]; activeGenerationId?: string }>(
-        `/api/conversations/${id}`,
-      ),
-    )
-      .then((b) => {
-        setMessages(b.messages);
-        setActiveId(id);
-        setError('');
-        // Phase 6: a reload resumes observation of an active generation,
-        // discovered from the server (never from client state).
-        if (b.activeGenerationId) {
-          observe(b.activeGenerationId);
+  /* ---------- generation observation ---------- */
+
+  const openConversation = useCallback(
+    (id: string) => {
+      esRef.current?.close();
+      esRef.current = null;
+      setLive(null);
+      setActiveId(id);
+      requestAnimationFrame(() => {
+        intent.reset(transcriptRef.current);
+        focusTranscript();
+      });
+    },
+    [intent],
+  );
+
+  /**
+   * Observes a generation stream. Reconnects are the browser's job: it
+   * re-sends Last-Event-ID and the server replays or resyncs (INV-20); the
+   * client never deduplicates. `snapshot`/`resync` both carry the full
+   * state, reconciled by generation id.
+   */
+  const observe = useCallback(
+    (generationId: string, assistantMessageId?: string) => {
+      esRef.current?.close();
+      setLive({
+        id: generationId,
+        state: 'pending',
+        content: '',
+        reasoning: '',
+        assistantMessageId,
+      });
+      const es = new EventSource(`/api/generations/${generationId}/stream`);
+      esRef.current = es;
+      const replace = (snap: {
+        state: GenerationState;
+        content: string;
+        reasoning: string;
+        error?: string;
+        assistantMessageId?: string;
+      }) => {
+        setLive((prev) =>
+          prev && prev.id === generationId
+            ? {
+                id: generationId,
+                ...snap,
+                assistantMessageId: snap.assistantMessageId ?? prev.assistantMessageId,
+              }
+            : prev,
+        );
+      };
+      es.addEventListener('snapshot', (e) => {
+        replace(JSON.parse((e as MessageEvent).data));
+      });
+      es.addEventListener('resync', (e) => {
+        replace(JSON.parse((e as MessageEvent).data));
+      });
+      es.addEventListener('delta', (e) => {
+        const d = JSON.parse((e as MessageEvent).data) as { content?: string; reasoning?: string };
+        setLive((prev) =>
+          prev && prev.id === generationId
+            ? {
+                ...prev,
+                content: prev.content + (d.content ?? ''),
+                reasoning: prev.reasoning + (d.reasoning ?? ''),
+              }
+            : prev,
+        );
+      });
+      es.addEventListener('done', (e) => {
+        const d = JSON.parse((e as MessageEvent).data) as {
+          state: GenerationState;
+          error?: string;
+        };
+        es.close();
+        esRef.current = null;
+        setLive((prev) =>
+          prev && prev.id === generationId ? { ...prev, state: d.state, error: d.error } : null,
+        );
+        void conversationsRes.reload();
+        void conversationRes.reload();
+      });
+      es.onerror = () => {
+        if (es.readyState === EventSource.CLOSED) {
+          es.close();
+          if (esRef.current === es) esRef.current = null;
+          setLive((prev) => {
+            if (prev && prev.id === generationId && isTerminal(prev.state)) return prev;
+            void conversationRes.reload();
+            return null;
+          });
         }
-      })
-      .catch((e: Error) => setError(e.message));
-  };
+      };
+    },
+    [conversationRes, conversationsRes],
+  );
+
+  // Resume observation after a reload when the conversation has an active
+  // generation (discovered from the server, never from client state).
+  useEffect(() => {
+    const gen = conversationRes.data?.activeGenerationId;
+    if (gen && (!live || live.id !== gen)) observe(gen);
+  }, [conversationRes.data?.activeGenerationId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A terminal live block retires as soon as the durable copy of its reply
+  // is painted from the conversation — the text never exists twice, and the
+  // handover has no flash.
+  useEffect(() => {
+    if (!live || !isTerminal(live.state) || !live.assistantMessageId) return;
+    const arrived = (conversationRes.data?.messages ?? []).some(
+      (m) => m.id === live.assistantMessageId,
+    );
+    if (arrived) setLive(null);
+  }, [live, conversationRes.data]);
+
+  /* ---------- conversations ---------- */
 
   const newConversation = () => {
-    wrap(api<ConversationSummaryDTO>('/api/conversations', { method: 'POST', body: '{}' }))
+    wrap(api<{ id: string }>('/api/conversations', { method: 'POST', body: '{}' }))
       .then((c) => {
-        refreshConversations();
+        void conversationsRes.reload();
         openConversation(c.id);
       })
-      .catch((e: Error) => setError(e.message));
+      .catch((e: Error) => toast(e.message, 'error'));
   };
 
-  const renameConversation = (id: string) => {
-    const title = window.prompt(
-      'Rename conversation',
-      conversations.find((c) => c.id === id)?.title,
-    );
-    if (!title) return;
+  const submitRename = () => {
+    const target = renaming;
+    if (!target || !renameValue.trim()) return;
     wrap(
-      api<never>(`/api/conversations/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
+      api<never>(`/api/conversations/${target.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title: renameValue.trim() }),
+      }),
     )
-      .then(() => refreshConversations())
-      .catch((e: Error) => setError(e.message));
+      .then(() => {
+        setRenaming(null);
+        void conversationsRes.reload();
+        void conversationRes.reload();
+        toast('Renamed', 'success');
+      })
+      .catch((e: Error) => toast(e.message, 'error'));
   };
 
-  const deleteConversation = (id: string) => {
-    if (!window.confirm('Delete this conversation? This cannot be undone.')) return;
-    wrap(api<never>(`/api/conversations/${id}`, { method: 'DELETE' }))
+  const confirmDelete = () => {
+    const target = deleting;
+    if (!target) return;
+    wrap(api<never>(`/api/conversations/${target.id}`, { method: 'DELETE' }))
       .then(() => {
-        if (activeId === id) {
+        setDeleting(null);
+        if (activeId === target.id) {
           setActiveId(null);
-          setMessages([]);
+          setLive(null);
         }
-        refreshConversations();
+        void conversationsRes.reload();
+        toast('Deleted', 'success');
       })
-      .catch((e: Error) => setError(e.message));
+      .catch((e: Error) => toast(e.message, 'error'));
   };
 
   const logout = () => {
@@ -244,12 +335,18 @@ export function App() {
     });
   };
 
+  /* ---------- composer ---------- */
+
+  const generating = live !== null && !isTerminal(live.state);
+  const activeConversation = conversations.find((c) => c.id === activeId);
+  const messages = conversationRes.data?.messages;
+  const malformedActive =
+    activeConversation !== undefined && activeConversation.malformed && messages === undefined;
+
   const send = () => {
     const text = input.trim();
     if (!text || !selection || !activeId || live) return;
     setInput('');
-    setError('');
-    setMessages((ms) => [...ms, { id: `tmp-${Date.now()}`, role: 'user', content: text }]);
     setLive({ id: 'pending', state: 'pending', content: '', reasoning: '' });
     wrap(
       api<{ generationId: string; assistantMessageId: string }>('/api/generations', {
@@ -262,29 +359,48 @@ export function App() {
         }),
       }),
     )
-      .then(({ generationId }) => {
-        observe(generationId);
+      .then(({ generationId, assistantMessageId }) => {
+        observe(generationId, assistantMessageId);
       })
       .catch((e: Error) => {
         setLive(null);
-        setError(e.message);
-        refreshConversations();
-        if (activeId) openConversation(activeId);
+        void conversationRes.reload();
+        toast(e.message, 'error');
       });
   };
 
   const cancel = () => {
     if (!live || live.id === 'pending') return;
-    // Through the shared wrapper: attaches the CSRF token (INV-16).
     wrap(api<never>(`/api/generations/${live.id}/cancel`, { method: 'POST' })).catch(() => {});
   };
 
+  /* ---------- render ---------- */
+
+  // While auth is unknown: the neutral frame only (never the sign-in form,
+  // never the signed-in UI). Structure mirrors index.html's static frame.
   if (auth.kind === 'unknown') {
-    // Neutral frame only: never flash sign-in or app UI while resolving.
     return (
-      <main className="app-shell" aria-busy="true">
-        <aside className="sidebar" />
-        <section className="chat-pane" />
+      <main className="app-shell" aria-busy="true" data-frame="react">
+        <aside className="sidebar" id="app-sidebar" aria-label="Sidebar">
+          <div className="sidebar-head">
+            <span className="brand">ChatGLM</span>
+            <span className="sidebar-head-icons" aria-hidden="true"></span>
+          </div>
+          <div className="sidebar-body">
+            <div className="sidebar-new"></div>
+            <nav className="conversation-scroll" aria-label="Conversations">
+              <ul className="conversation-list"></ul>
+            </nav>
+          </div>
+          <div className="sidebar-foot"></div>
+        </aside>
+        <section className="chat-pane">
+          <header className="chat-header">
+            <h1 className="chat-title"></h1>
+          </header>
+          <div className="transcript" id="app-transcript"></div>
+          <div className="composer-frame"></div>
+        </section>
       </main>
     );
   }
@@ -293,154 +409,312 @@ export function App() {
     return <LoginScreen onAuthenticated={(user) => setAuth({ kind: 'authenticated', user })} />;
   }
 
-  const generating = live !== null && !isTerminal(live.state);
+  const generatingHere = generating && activeId !== null;
 
   return (
-    <main className="app-shell">
-      <aside className="sidebar">
+    <main className={`app-shell${sidebarCollapsed ? ' collapsed' : ''}`}>
+      <aside className="sidebar" id="app-sidebar" aria-label="Sidebar">
         <div className="sidebar-head">
           <span className="brand">ChatGLM</span>
-          <button onClick={newConversation} aria-label="New conversation">
-            +
-          </button>
+          <div className="sidebar-head-icons">
+            <button
+              className="icon-btn"
+              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              onClick={() => {
+                setSidebarCollapsed((c) => {
+                  const next = !c;
+                  if (!next) requestAnimationFrame(() => focusFirstNav());
+                  return next;
+                });
+              }}
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen size={18} aria-hidden="true" />
+              ) : (
+                <PanelLeftClose size={18} aria-hidden="true" />
+              )}
+            </button>
+          </div>
         </div>
-        {error && (
-          <p className="error-text" role="alert">
-            {error}
-          </p>
-        )}
-        <ul className="conversation-list">
-          {conversations.map((c) => (
-            <li key={c.id} className={c.id === activeId ? 'active' : ''}>
-              <button className="convo-open" onClick={() => openConversation(c.id)}>
-                <span className="convo-title">{c.malformed ? '⚠︎ Corrupted' : c.title}</span>
-                <span className="convo-meta">{c.messageCount} messages</span>
-              </button>
-              <span className="convo-actions">
-                <button onClick={() => renameConversation(c.id)} aria-label="Rename conversation">
-                  ✎
-                </button>
-                <button onClick={() => deleteConversation(c.id)} aria-label="Delete conversation">
-                  ✕
-                </button>
-              </span>
-            </li>
-          ))}
-        </ul>
-        {conversations.length === 0 && <p className="muted">No conversations yet.</p>}
-        <div className="user-footer">
+        <div className="sidebar-body">
+          <div className="sidebar-new">
+            <button className="new-chat-btn" onClick={newConversation}>
+              <Plus size={16} aria-hidden="true" />
+              <span>New chat</span>
+            </button>
+          </div>
+          <nav className="conversation-scroll" aria-label="Conversations">
+            <ul className="conversation-list">
+              {conversations.map((c) => (
+                <li key={c.id} className={c.id === activeId ? 'active' : ''}>
+                  <button
+                    className="convo-open"
+                    data-focus-nav={c.id === conversations[0]?.id ? '' : undefined}
+                    aria-current={c.id === activeId ? 'true' : undefined}
+                    aria-label={c.malformed ? 'Corrupted conversation' : c.title}
+                    onPointerEnter={(e) =>
+                      scheduleIntentPrefetch(e.currentTarget, `/api/conversations/${c.id}`)
+                    }
+                    onPointerLeave={(e) => cancelIntentPrefetch(e.currentTarget)}
+                    onClick={() => {
+                      openConversation(c.id);
+                      focusMain();
+                    }}
+                  >
+                    <MessageSquare size={16} className="convo-icon" aria-hidden="true" />
+                    <span className="convo-title">{c.malformed ? 'Corrupted' : c.title}</span>
+                    {!c.malformed && <span className="convo-meta">{c.messageCount} messages</span>}
+                  </button>
+                  <span className="convo-actions">
+                    <button
+                      className="icon-btn"
+                      aria-label="Rename"
+                      onClick={() => {
+                        setRenaming(c);
+                        setRenameValue(c.malformed ? '' : c.title);
+                      }}
+                    >
+                      <Pencil size={14} aria-hidden="true" />
+                    </button>
+                    <button
+                      className="icon-btn danger"
+                      aria-label="Delete"
+                      onClick={() => setDeleting(c)}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {conversations.length === 0 && <p className="sidebar-empty">No chats yet</p>}
+          </nav>
+        </div>
+        <div className="sidebar-foot">
           {showChangePassword ? (
             <ChangePasswordScreen onDone={() => setShowChangePassword(false)} />
           ) : (
             <>
-              <span className="user-name" title={auth.user.username}>
-                {auth.user.username}
-              </span>
-              <button className="link-btn" onClick={() => setShowChangePassword(true)}>
-                Change password
+              <button
+                className="user-chip"
+                aria-label="Change password"
+                onClick={() => setShowChangePassword(true)}
+              >
+                <span className="avatar">{auth.user.username.slice(0, 2)}</span>
+                <span className="user-name">{auth.user.username}</span>
               </button>
-              <button className="link-btn" onClick={logout}>
-                Log out
+              <button className="icon-btn" aria-label="Log out" onClick={logout}>
+                <LogOut size={16} aria-hidden="true" />
               </button>
             </>
           )}
         </div>
       </aside>
+
       <section className="chat-pane">
-        <div className="transcript" aria-live="polite" ref={transcriptRef}>
-          {!activeId && <p className="muted empty-state">Where should we begin?</p>}
-          {activeId &&
-            messages.map((m) => (
-              <p key={m.id} className={m.role === 'user' ? 'msg-user' : 'msg-assistant'}>
-                {m.role === 'assistant' && m.reasoning !== undefined && (
-                  <details className="reasoning">
-                    <summary>Thinking</summary>
-                    <p className="reasoning-body">{m.reasoning}</p>
-                  </details>
-                )}
-                {m.content}
-                {m.role === 'assistant' && m.status !== undefined && m.status !== 'complete' && (
-                  <span className={`status status-${m.status}`}>{m.status}</span>
-                )}
-              </p>
-            ))}
-          {live && (
-            <div className="live-block">
-              {live.reasoning.length > 0 && (
-                <details className={`reasoning${isTerminal(live.state) ? '' : ' shimmer'}`} open>
-                  <summary>Thinking</summary>
-                  <p className="reasoning-body">{live.reasoning}</p>
-                </details>
-              )}
-              <p className="msg-assistant">
-                {live.content || '\u00a0'}
-                {!isTerminal(live.state) && <span className="cursor" aria-hidden="true" />}
-              </p>
-              {isTerminal(live.state) && (
-                <p className={`status status-${live.state}`}>
-                  {live.state === 'cancelled' && 'Cancelled'}
-                  {live.state === 'failed' && `Failed: ${live.error ?? 'provider error'}`}
-                  {live.state === 'timed_out' && 'Timed out'}
-                  {live.state === 'completed' && 'Complete'}
+        <header className="chat-header">
+          <h1 className="chat-title" data-focus-main="" tabIndex={-1}>
+            {activeConversation
+              ? activeConversation.malformed
+                ? 'Corrupted'
+                : activeConversation.title
+              : ''}
+          </h1>
+          <div className="chat-header-actions">
+            {activeId && activeConversation && !activeConversation.malformed && (
+              <>
+                <button
+                  className="icon-btn"
+                  aria-label="Rename"
+                  onClick={() => {
+                    setRenaming(activeConversation);
+                    setRenameValue(activeConversation.title);
+                  }}
+                >
+                  <Pencil size={16} aria-hidden="true" />
+                </button>
+                <button
+                  className="icon-btn danger"
+                  aria-label="Delete"
+                  onClick={() => setDeleting(activeConversation)}
+                >
+                  <Trash2 size={16} aria-hidden="true" />
+                </button>
+              </>
+            )}
+          </div>
+        </header>
+
+        <div
+          className="transcript"
+          ref={transcriptRef}
+          onScroll={onTranscriptScroll}
+          tabIndex={-1}
+          data-focus-transcript=""
+        >
+          <div className="transcript-inner">
+            {!activeId && (
+              <div className="empty-state">
+                <h2>ChatGLM</h2>
+                <p>Pick a chat or start a new one</p>
+              </div>
+            )}
+            {malformedActive && (
+              <div className="malformed-note">
+                <h2>This chat can’t be opened</h2>
+                <p>
+                  Its file on disk is damaged, so ChatGLM won’t touch it. You can still delete it.
                 </p>
-              )}
-            </div>
-          )}
+                <button
+                  className="btn danger"
+                  onClick={() => setDeleting(activeConversation ?? null)}
+                >
+                  Delete
+                </button>
+              </div>
+            )}
+            {activeId && messages && (
+              <>
+                {messages.map((m) => {
+                  // While streaming, the live block owns this reply; the
+                  // persisted partial row (server checkpoints) stays hidden.
+                  if (live && !isTerminal(live.state) && live.assistantMessageId === m.id) {
+                    return null;
+                  }
+                  return (
+                    <div key={m.id} className={`msg msg-${m.role}`}>
+                      {m.role === 'user' ? (
+                        <div className="bubble">{m.content}</div>
+                      ) : (
+                        <>
+                          {m.role === 'assistant' && m.reasoning !== undefined && (
+                            <details className="reasoning">
+                              <summary>Thinking</summary>
+                              <p className="reasoning-body">{m.reasoning}</p>
+                            </details>
+                          )}
+                          {m.role === 'assistant' ? (
+                            <Markdown text={m.content} />
+                          ) : (
+                            <div className="msg-assistant-body">{m.content}</div>
+                          )}
+                          {m.role === 'assistant' &&
+                            m.status !== undefined &&
+                            m.status !== 'complete' && (
+                              <span className={`status-chip status-${m.status}`}>{m.status}</span>
+                            )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+                {live && (
+                  <div className="live-block msg">
+                    {live.reasoning.length > 0 && (
+                      <details
+                        className={`reasoning${isTerminal(live.state) ? '' : ' shimmer'}`}
+                        open
+                      >
+                        <summary>Thinking</summary>
+                        <p className="reasoning-body">{live.reasoning}</p>
+                      </details>
+                    )}
+                    <div className="msg-assistant-body">
+                      {live.content}
+                      {!isTerminal(live.state) && <span className="cursor" aria-hidden="true" />}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
         </div>
-        <div className="composer">
-          <select
-            value={selection ? `${selection.providerId}::${selection.model}` : ''}
-            onChange={(e) => {
-              const value = e.target.value;
-              const sep = value.indexOf('::');
-              if (sep < 0) return;
-              setSelection({ providerId: value.slice(0, sep), model: value.slice(sep + 2) });
+
+        {showJump && (
+          <button
+            className="jump-latest"
+            onClick={() => {
+              if (transcriptRef.current) intent.jumpToLatest(transcriptRef.current);
             }}
-            aria-label="Provider and model"
-            disabled={groups.every((g) => g.models.length === 0)}
           >
-            {groups.map((g) => (
-              <optgroup
-                key={g.providerId}
-                label={`${g.name}${g.status === 'unavailable' ? ' (unavailable)' : ''}${g.stale ? ' (stale)' : ''}`}
-                disabled={g.models.length === 0}
+            <ArrowDown size={14} aria-hidden="true" />
+            Latest
+          </button>
+        )}
+
+        <div className="composer">
+          <div className="composer-inner">
+            <ModelSelector groups={groups} selection={selection} onSelect={selectModel} />
+            <textarea
+              className="composer-input"
+              placeholder="Message"
+              value={input}
+              rows={1}
+              disabled={!activeId || malformedActive || generatingHere}
+              aria-label="Message"
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+            />
+            {generatingHere ? (
+              <button className="stop-btn" aria-label="Stop" onClick={cancel}>
+                <Square size={14} aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                className="send-btn"
+                aria-label="Send"
+                disabled={!input.trim() || !selection || !activeId || malformedActive}
+                onClick={send}
               >
-                {g.models.map((m) => (
-                  <option key={`${g.providerId}::${m}`} value={`${g.providerId}::${m}`}>
-                    {m}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-          <textarea
-            value={input}
-            placeholder="Send a message…"
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                send();
-              }
-            }}
-            rows={2}
-            disabled={!activeId}
-          />
-          {generating ? (
-            <button onClick={cancel} className="stop-btn" aria-label="Stop generation">
-              Stop
-            </button>
-          ) : (
-            <button
-              onClick={send}
-              disabled={!input.trim() || !selection || !activeId}
-              aria-label="Send message"
-            >
-              Send
-            </button>
-          )}
+                <ArrowUp size={16} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          {generatingHere && <p className="composer-note">Generating — the composer is locked</p>}
         </div>
       </section>
+
+      <Modal title="Rename chat" open={renaming !== null} onClose={() => setRenaming(null)}>
+        <h2>Rename</h2>
+        <input
+          className="composer-input"
+          style={{ width: '100%' }}
+          value={renameValue}
+          aria-label="Name"
+          onChange={(e) => setRenameValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') submitRename();
+          }}
+        />
+        <div className="modal-actions" style={{ marginTop: 16 }}>
+          <button className="btn" onClick={() => setRenaming(null)}>
+            Cancel
+          </button>
+          <button className="btn primary" onClick={submitRename}>
+            Save
+          </button>
+        </div>
+      </Modal>
+
+      <Modal title="Delete chat" open={deleting !== null} onClose={() => setDeleting(null)}>
+        <h2>Delete</h2>
+        <p>This chat and its messages will be removed. This can’t be undone.</p>
+        <div className="modal-actions">
+          <button className="btn" onClick={() => setDeleting(null)}>
+            Cancel
+          </button>
+          <button className="btn danger" onClick={confirmDelete}>
+            Delete
+          </button>
+        </div>
+      </Modal>
+
+      <ToastRegion />
     </main>
   );
 }

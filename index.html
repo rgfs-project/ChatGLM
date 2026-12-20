@@ -6,9 +6,55 @@
     <link rel="icon" href="data:," />
     <meta name="description" content="ChatGLM — self-hosted chat with canonical Markdown storage" />
     <title>ChatGLM</title>
+    <script>
+      // Theme before paint (docs/RESPECTIVE.md): set data-theme and the html
+      // background before any stylesheet loads — no flash of the wrong theme.
+      (function () {
+        var theme = 'light';
+        try {
+          var saved = localStorage.getItem('chatglm-theme');
+          theme =
+            saved === 'dark' || saved === 'light'
+              ? saved
+              : window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light';
+        } catch (e) {}
+        document.documentElement.setAttribute('data-theme', theme);
+        document.documentElement.style.background = theme === 'dark' ? '#1c1c1e' : '#f5f4f0';
+      })();
+    </script>
+    <link rel="stylesheet" href="/src/client/tokens.css" />
+    <link rel="stylesheet" href="/src/client/styles.css" />
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Static app frame: mirrors the React shell's neutral frame so the
+         first paint is the real chrome, never a blank page or boot screen.
+         src/client/shell-frame.test.tsx asserts the two cannot drift. -->
+    <div id="root">
+      <main class="app-shell" aria-busy="true" data-frame="static">
+        <aside class="sidebar" id="app-sidebar" aria-label="Sidebar">
+          <div class="sidebar-head">
+            <span class="brand">ChatGLM</span>
+            <span class="sidebar-head-icons" aria-hidden="true"></span>
+          </div>
+          <div class="sidebar-body">
+            <div class="sidebar-new"></div>
+            <nav class="conversation-scroll" aria-label="Conversations">
+              <ul class="conversation-list"></ul>
+            </nav>
+          </div>
+          <div class="sidebar-foot"></div>
+        </aside>
+        <section class="chat-pane">
+          <header class="chat-header">
+            <h1 class="chat-title"></h1>
+          </header>
+          <div class="transcript" id="app-transcript"></div>
+          <div class="composer-frame"></div>
+        </section>
+      </main>
+    </div>
     <script type="module" src="/src/client/main.tsx"></script>
   </body>
 </html>

@@ -22,12 +22,16 @@ export interface E2EState {
   baseUrl: string;
 }
 
-/** Slow, deterministic stream: 12 chunks × ~120 ms ≈ 1.5 s. */
+/**
+ * Slow, deterministic stream: 12 chunks. The first chunk holds for 2.5 s so
+ * the visual-regression screenshot can capture a mid-stream frame (reasoning
+ * open, cursor, "Hello") with deterministic content; the rest step ~120 ms.
+ */
 const E2E_SCRIPT = [
   { reasoning: 'thinking', delayMs: 40 },
   ...Array.from({ length: 12 }, (_, i) => ({
     content: i === 0 ? 'Hello' : i === 11 ? ' world' : ` part${i}`,
-    delayMs: 120,
+    delayMs: i === 0 ? 2500 : 120,
   })),
 ];
 
@@ -91,6 +95,11 @@ export default async function globalSetup(): Promise<void> {
       // accept them, but the network-drop tests need a non-loopback host).
       NODE_ENV: 'test',
       REGISTRATION_MODE: 'open',
+      // Each test registers its own user; the coded production limits
+      // would rate-limit the suite after three.
+      AUTH_REGISTER_LIMIT: '1000',
+      AUTH_LOGIN_LIMIT: '1000',
+      AUTH_PASSWORD_LIMIT: '1000',
       LLAMA_BASE_URL: mock.baseUrl,
       GENERATION_CHECKPOINT_MS: '200',
     },
@@ -120,5 +129,6 @@ export default async function globalSetup(): Promise<void> {
   };
   // Visible to the workers (env) and the teardown (globalThis).
   process.env.E2E_BASE_URL = state.baseUrl;
+  process.env.E2E_DATA_DIR = state.dataDir;
   (globalThis as Record<string, unknown>)[STATE_KEY] = state;
 }

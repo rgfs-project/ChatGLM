@@ -25,3 +25,4 @@ test-results/
 # Temporary files
 *.tmp
 *.temp
+.git-PHASE7_MSG.txt

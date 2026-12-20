@@ -28,6 +28,14 @@ const ConfigSchema = z.object({
     .default('00000000-0000-0000-0000-000000000000'),
   // Phase 4: authentication
   REGISTRATION_MODE: z.enum(['closed', 'open']).default('closed'),
+  // Phase 4: auth rate limits (per IP). Overridable so test servers can
+  // run many users; production keeps the coded defaults.
+  AUTH_REGISTER_LIMIT: z.coerce.number().int().min(1).default(3),
+  AUTH_REGISTER_WINDOW_MS: z.coerce.number().int().min(1000).default(3600000),
+  AUTH_LOGIN_LIMIT: z.coerce.number().int().min(1).default(5),
+  AUTH_LOGIN_WINDOW_MS: z.coerce.number().int().min(1000).default(900000),
+  AUTH_PASSWORD_LIMIT: z.coerce.number().int().min(1).default(3),
+  AUTH_PASSWORD_WINDOW_MS: z.coerce.number().int().min(1000).default(3600000),
   SESSION_ABSOLUTE_TTL: z.coerce.number().int().min(60000).default(604800000),
   SESSION_IDLE_TTL: z.coerce.number().int().min(60000).default(86400000),
   // Phase 5: multi-provider model discovery + SSRF policy

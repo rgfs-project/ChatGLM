@@ -20,9 +20,9 @@ async function register(page: Page, username: string): Promise<void> {
 
 /** Sends a message in a fresh conversation and waits for streaming. */
 async function sendAndStream(page: Page, content: string): Promise<void> {
-  await page.getByRole('button', { name: 'New conversation' }).click();
-  await page.getByPlaceholder('Send a message…').fill(content);
-  await page.getByRole('button', { name: 'Send message' }).click();
+  await page.getByRole('button', { name: 'New chat' }).click();
+  await page.getByLabel('Message').fill(content);
+  await page.getByRole('button', { name: 'Send' }).click();
   await expect(page.locator('.live-block')).toBeVisible();
 }
 
@@ -36,7 +36,7 @@ test('reload mid-generation resumes the stream with no duplicated or lost text',
   await sendAndStream(page, 'Hello there');
 
   // Wait until some content has streamed, then reload mid-generation.
-  await expect(page.locator('.live-block .msg-assistant')).toContainText('part');
+  await expect(page.locator('.live-block .msg-assistant-body')).toContainText('part');
   await page.reload();
 
   // The reloaded page re-opens the conversation (first in the list) and the
@@ -57,7 +57,7 @@ test('a network drop and reconnect resume with no duplicated or lost text', asyn
 }) => {
   await register(page, `drop-${Date.now()}`);
   await sendAndStream(page, 'Hello there');
-  await expect(page.locator('.live-block .msg-assistant')).toContainText('part');
+  await expect(page.locator('.live-block .msg-assistant-body')).toContainText('part');
 
   // Simulate a network drop: the SSE connection dies, the server keeps the
   // generation running (INV-06), and the browser reconnects with
@@ -81,9 +81,9 @@ test('a network drop and reconnect resume with no duplicated or lost text', asyn
 test('cancel from the UI persists a partial cancelled message exactly once', async ({ page }) => {
   await register(page, `cancel-${Date.now()}`);
   await sendAndStream(page, 'Hello there');
-  await expect(page.locator('.live-block .msg-assistant')).toContainText('part');
+  await expect(page.locator('.live-block .msg-assistant-body')).toContainText('part');
 
-  await page.getByRole('button', { name: 'Stop generation' }).click();
+  await page.getByRole('button', { name: 'Stop' }).click();
 
   // The conversation re-reads with the partial assistant message, status
   // cancelled, written exactly once.

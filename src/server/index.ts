@@ -76,9 +76,18 @@ const app = createApp({
     users,
     sessions,
     // Auth rate limits (INV-29): per process, per contracts §5/GAP-4.
-    loginLimiter: new RateLimiter({ limit: 5, windowMs: 15 * 60_000 }),
-    registerLimiter: new RateLimiter({ limit: 3, windowMs: 60 * 60_000 }),
-    passwordLimiter: new RateLimiter({ limit: 3, windowMs: 60 * 60_000 }),
+    loginLimiter: new RateLimiter({
+      limit: config.AUTH_LOGIN_LIMIT,
+      windowMs: config.AUTH_LOGIN_WINDOW_MS,
+    }),
+    registerLimiter: new RateLimiter({
+      limit: config.AUTH_REGISTER_LIMIT,
+      windowMs: config.AUTH_REGISTER_WINDOW_MS,
+    }),
+    passwordLimiter: new RateLimiter({
+      limit: config.AUTH_PASSWORD_LIMIT,
+      windowMs: config.AUTH_PASSWORD_WINDOW_MS,
+    }),
   },
   generations: {
     manager,

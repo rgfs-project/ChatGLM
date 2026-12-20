@@ -1,0 +1,107 @@
+/*
+ * ChatGLM design tokens (Phase 7).
+ *
+ * Defined BEFORE any component code (docs/RESPECTIVE.md). Every color, size,
+ * spacing, radius, z-index, and breakpoint in the client derives from here —
+ * no hardcoded values in components.
+ *
+ * Palette rationale: graphite ink on warm paper; regions are separated by
+ * 1px seams (no shadows); one accent (blue) carries links, focus, and
+ * primary actions. Three shades per family; sentence case everywhere.
+ */
+
+:root {
+  /* Surfaces — every background derives from these three. */
+  --bg: #f5f4f0; /* app canvas / transcript */
+  --surface-1: #fcfbf9; /* chrome: sidebar, header, composer */
+  --surface-2: #eeebe4; /* fills: hover, code, user bubble */
+
+  /* Ink */
+  --text-1: #1d1d1f;
+  --text-2: #67676c; /* ≥ 4.5:1 on surface-2 (chips, code bg) */
+  /* ≥ 4.5:1 on bg/surface-1/surface-2 — meta text is real text (WCAG AA). */
+  --text-3: #6b6b63;
+
+  /* Accent — links, focus rings, primary actions only. */
+  --accent: #0a84ff;
+  --accent-deep: #0060df; /* pressed */
+  --accent-tint: #e7f2ff; /* selected fills */
+  --on-accent: #ffffff; /* ink on accent fills */
+
+  /* Danger — destructive actions and failure states only. */
+  --danger: #e00000;
+  --danger-deep: #b00000;
+  --danger-tint: #fbe9e9;
+
+  /* Seams */
+  --border: #e2e0da;
+  --border-strong: #cfcdc6;
+
+  /* Code */
+  --code-bg: #eeebe4;
+  --code-ink: #1d1d1f;
+
+  /* Type scale (px, 4-based rhythm). */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 20px;
+
+  /* Spacing scale. */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-12: 48px;
+
+  /* Radius — three values only. */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-full: 999px;
+
+  /* Control heights. */
+  --ctl-sm: 28px;
+  --ctl-md: 32px;
+  --ctl-lg: 36px;
+
+  /* Icon sizes. */
+  --icon-sm: 16px;
+  --icon-md: 20px;
+
+  /* Layout. */
+  --sidebar-w: 264px;
+  --sidebar-w-collapsed: 60px;
+  --header-h: 48px;
+  --measure: 72ch;
+
+  /* Elevation by layering, not shadow. */
+  --z-dropdown: 100;
+  --z-overlay: 200;
+  --z-toast: 300;
+}
+
+/* Dark theme: same structure, graphite ground. */
+[data-theme='dark'] {
+  --bg: #1c1c1e;
+  --surface-1: #242426;
+  --surface-2: #2e2e31;
+  --text-1: #f5f5f7;
+  --text-2: #98989d;
+  /* ≥ 4.5:1 on surface-2 (WCAG AA). */
+  --text-3: #96968f;
+  --accent-deep: #3d9fff;
+  --accent-tint: #0d2b47;
+  --on-accent: #0b1620; /* dark ink on the brighter dark-mode accent */
+  --danger: #ff453a;
+  --danger-deep: #ff6961;
+  --danger-tint: #3a1210;
+  --border: #38383a;
+  --border-strong: #4a4a4d;
+  --code-bg: #161618;
+  --code-ink: #f5f5f7;
+  color-scheme: dark;
+}

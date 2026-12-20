@@ -6,8 +6,8 @@
 
 ## Status
 
-**Current phase**: Phase 6 — Production Streaming (complete)
-**Next phase**: Phase 7 — Core UI
+**Current phase**: Phase 7 — Core UI (complete)
+**Next phase**: Phase 8 — State and Loading
 
 ## System Overview
 
@@ -247,6 +247,47 @@ other sessions).
   removed provider. Switching provider/model mid-conversation is supported
   (each generation records its own pair).
 
+## Client UI (Phase 7)
+
+### Rendering pipeline
+
+Assistant Markdown renders through one shared component,
+`src/client/Markdown.tsx`: `react-markdown` + `remark-gfm`, raw HTML
+disabled — inline HTML is escaped and shown as text (INV-22) — with a URL
+transform that strips `javascript:` and `data:` schemes and adds
+`rel="noopener noreferrer"` to links. Fenced code blocks get a copy
+button. The pipeline is pure: same text in, same DOM out; the transcript
+never runs provider output as anything but text.
+
+The app shell paints before the bundle: `index.html` carries a static
+neutral frame (same structure as React's unknown-auth frame), and an
+inline theme script applies the stored theme before first paint.
+
+### Live generation view
+
+While a generation streams, the transcript paints the live block from
+SSE events. The block owns the reply until the durable copy arrives: the
+server's `assistantMessageId` (from the generation POST and from snapshot
+events on reconnect) links the two, so the persisted row stays hidden
+while streaming, and the live block retires the moment the reloaded
+conversation paints the durable copy — text is never duplicated and the
+handover has no flash. Reconnects are the browser's job (Last-Event-ID
+replay/resync, INV-20); the client never deduplicates.
+
+Scroll is intent-driven (`src/client/scrollIntent.ts`): auto-follow only
+while pinned to the bottom, one consumed programmatic-scroll event, a
+jump-to-latest affordance when the user reads up, and no auto-follow
+under reduced motion (INV-31).
+
+### Focus management
+
+`src/client/focus.ts` (FocusManager) is the single focus policy
+(INV-30): conversation switches focus the transcript container, sidebar
+expansion focuses the first nav row, modals trap Tab and restore focus to
+their trigger on close, and generation completion never steals focus.
+Overlay geometry is verified: the E2E suite asserts the model dropdown
+opens fully inside the viewport at the bottom of the screen.
+
 ## Security
 
 **Status**: Basic hardening present (no `x-powered-by`, JSON body limits,
@@ -283,7 +324,7 @@ name the invariant id in their title.
 | INV-20 | SSE replay never silently skips; resync on gap | 6 | `generations/manager.ts` ring buffer + `generations/routes.ts` Last-Event-ID replay/resync | `src/server/streaming.test.ts`, `e2e/streaming.spec.ts` |
 | INV-21 | Restart finalizes non-terminal generations | 6 | `generations/checkpoints.ts` finalizeInterrupted (idempotent via hasAssistantMessage) in `index.ts` boot | `src/server/streaming.test.ts` |
 | INV-31 | Reduced motion fully stops non-essential animation | 6 | `client/styles.css` prefers-reduced-motion block + auto-scroll guard in `App.tsx` | E2E visual check (Phase 14 formal audit) |
-| INV-22 | Rendered Markdown never executes script/HTML | 7 | Pending | Pending |
+| INV-22 | Rendered Markdown never executes script/HTML | 7 | `client/Markdown.tsx` (react-markdown + remark-gfm, raw HTML disabled and escaped; URL transform strips `javascript:`/`data:`; links carry `noopener noreferrer`) | `src/client/markdown.test.tsx` |
 | INV-23 | Stale response never overwrites newer state | 8 | Pending | Pending |
 | INV-24 | Admin auth enforced server-side | 9 | Pending | Pending |
 | INV-25 | Secrets are write-only | 9 | Pending | Pending |
@@ -291,8 +332,7 @@ name the invariant id in their title.
 | INV-27 | Attachment bytes never served as executable | 11 | Pending | Pending |
 | INV-28 | Attachment paths never derive from filename | 11 | Pending | Pending |
 | INV-29 | Auth endpoints are rate-limited | 4 | `auth/rateLimit.ts` fixed windows wired in `auth/routes.ts` | `src/server/auth.test.ts` |
-| INV-30 | Focus is managed on route/overlay changes | 7 | Pending | Pending |
-| INV-31 | Reduced motion fully stops non-essential animation | 6 | Pending | Pending |
+| INV-30 | Focus is managed on route/overlay changes | 7 | `client/focus.ts` (FocusManager: focusMain/focusTranscript/focusFirstNav/trapFocus) wired in `client/App.tsx` and `client/Modal.tsx` | `src/client/focus.test.tsx`, `e2e/ui.spec.ts` |
 | INV-32 | No one-or-two-frame flash states on load | 14 | Pending | Pending |
 
 ## Phase Reports
@@ -300,4 +340,4 @@ name the invariant id in their title.
 Phase reports are delivered at the end of each phase per contracts §10 and
 stored in the git history (commit messages and tags).
 
-**Status**: Phases 1–6 complete.
+**Status**: Phases 1–7 complete.

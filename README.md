@@ -34,7 +34,7 @@ npm run dev
 - `npm test` — unit + integration tests
 - `npm run build && npm start` — production build and run
 - `npm run verify` — build + real-server smoke verification (incl. SSE replay)
-- `npm run test:e2e` — build + Playwright browser tests (reload resume, network drop, cancel)
+- `npm run test:e2e` — build + Playwright browser tests (streaming resume, UI layout/scroll/focus behaviors, visual regression against `tests/visual-baselines/`)
 - `npm run typecheck` / `npm run lint` / `npm run format:check` — quality gates
 
 ## First Admin & Users

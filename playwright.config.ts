@@ -14,6 +14,8 @@ export default defineConfig({
   retries: 0,
   timeout: 30_000,
   expect: { timeout: 10_000 },
+  /** Visual baselines live here (Phase 7 plan); run --update-snapshots to capture. */
+  snapshotDir: './tests/visual-baselines',
   use: {
     baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:3999',
   },

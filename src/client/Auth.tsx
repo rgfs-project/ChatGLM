@@ -85,12 +85,12 @@ export function LoginScreen({ onAuthenticated }: { onAuthenticated: (user: Sessi
             {error}
           </p>
         )}
-        <button type="submit" disabled={busy || !username || !password}>
+        <button type="submit" className="btn primary" disabled={busy || !username || !password}>
           {mode === 'login' ? 'Log in' : 'Create account'}
         </button>
         <button
           type="button"
-          className="link-btn"
+          className="auth-switch"
           onClick={() => {
             setMode(mode === 'login' ? 'register' : 'login');
             setError('');
@@ -154,10 +154,10 @@ export function ChangePasswordScreen({ onDone }: { onDone: () => void }) {
           {error}
         </p>
       )}
-      <button type="submit" disabled={busy || !current || next.length < 8}>
+      <button type="submit" className="btn primary" disabled={busy || !current || next.length < 8}>
         Save
       </button>
-      <button type="button" className="link-btn" onClick={onDone}>
+      <button type="button" className="auth-switch" onClick={onDone}>
         Cancel
       </button>
     </form>
