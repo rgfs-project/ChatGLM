@@ -59,6 +59,38 @@ npm run user:status -- --username alice --status disabled  # lockout until the a
 To allow open self-registration, set `REGISTRATION_MODE=open` in `.env` (the
 default is `closed`; each new registrant gets their own empty data directory).
 
+## Providers
+
+Providers are configured in `data/_system/providers.json` (created
+automatically on first boot from `LLAMA_BASE_URL`/`LLAMA_API_KEY`; edit the
+file and restart):
+
+```json
+{
+  "providers": [
+    {
+      "id": "local",
+      "name": "Local llama.cpp",
+      "kind": "openai-compatible",
+      "baseUrl": "http://127.0.0.1:8080",
+      "apiKey": "optional",
+      "timeoutMs": 120000,
+      "capabilities": { "vision": false, "reasoning": true },
+      "contextTokens": 8192
+    }
+  ]
+}
+```
+
+**This file contains secrets (`apiKey`) at rest.** Treat `data/` and any
+backups as secret; provider keys are never exposed through the API (the
+server lists only id/name/kind/status/capabilities). Model discovery is
+cached per provider (TTL with stale-while-revalidate); a provider that cannot
+be reached lists as unavailable, never blocks startup. Provider endpoints
+are SSRF-validated at config load and at every request; link-local and cloud
+metadata addresses are always blocked (see `ALLOW_PRIVATE_PROVIDER_HOSTS`
+and `PROVIDER_HOST_ALLOWLIST` in `.env.example`).
+
 ## Data Storage
 
 All persistent state lives under `data/`. Back up the entire directory; `index/` and `users.index.json` are derived and rebuildable. Single-process deployment only: no multi-host coordination is supported.

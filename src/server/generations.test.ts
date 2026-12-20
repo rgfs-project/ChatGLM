@@ -7,10 +7,10 @@ import { join } from 'node:path';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createLogger } from './logger.js';
-import { LlamaCppProvider } from './providers/llamacpp.js';
 import { startMockProvider, type MockProvider } from './providers/mock.js';
 import type { ChatProvider, StreamChatOptions } from './providers/types.js';
 import { GenerationManager } from './generations/manager.js';
+import { testProvider, testRegistry, mockProviderConfig } from './testsupport.js';
 import { ConversationStore } from './storage/conversations.js';
 import type { Config } from './config.js';
 
@@ -27,35 +27,9 @@ let store: ConversationStore;
 beforeEach(async () => {
   dataRoot = await mkdtemp(join(tmpdir(), 'chatglm-gen-'));
   mock = await startMockProvider();
-  const provider = new LlamaCppProvider({
-    baseUrl: mock.baseUrl,
-    apiKey: 'sk-test-secret-do-not-leak',
-    timeoutMs: 2000,
-  });
-  manager = new GenerationManager({
-    provider,
-    timeoutMs: 2000,
-    retentionMs: 60_000,
-    maxGenerations: 100,
-    logger,
-  });
   store = new ConversationStore(dataRoot);
-  const userId = () => USER;
-  app = createApp({
-    config,
-    logger,
-    provider,
-    store,
-    userId,
-    generations: {
-      manager,
-      store,
-      userId,
-      contextTokens: 4096,
-      reservedOutputTokens: 2048,
-      providerId: () => 'local',
-      logger,
-    },
+  app = await composeApp(mock.baseUrl, manager, {
+    apiKey: 'sk-test-secret-do-not-leak',
   });
 });
 
@@ -63,6 +37,36 @@ afterEach(async () => {
   await mock.close();
   await rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
+
+/** Builds a real registry (providers.json in dataRoot) + app for a baseUrl. */
+async function composeApp(
+  baseUrl: string,
+  m: GenerationManager,
+  opts: { apiKey?: string; timeoutMs?: number } = {},
+): Promise<Express> {
+  manager = m;
+  const reg = await testRegistry(dataRoot, config, logger, [
+    mockProviderConfig('mock', baseUrl, {
+      ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
+      timeoutMs: opts.timeoutMs ?? 2000,
+    }),
+  ]);
+  return createApp({
+    config,
+    logger,
+    registry: reg,
+    store,
+    userId: () => USER,
+    generations: {
+      manager: m,
+      store,
+      registry: reg,
+      userId: () => USER,
+      reservedOutputTokens: 2048,
+      logger,
+    },
+  });
+}
 
 async function createConvo(a: Express = app): Promise<string> {
   const res = await request(a).post('/api/conversations').send({});
@@ -76,7 +80,9 @@ async function startGeneration(
   content = 'Hello there',
 ): Promise<{ id: string; assistantMessageId: string }> {
   const conversationId = await createConvo(a);
-  const res = await request(a).post('/api/generations').send({ conversationId, model, content });
+  const res = await request(a)
+    .post('/api/generations')
+    .send({ conversationId, providerId: 'mock', model, content });
   expect(res.status).toBe(202);
   expect(res.body.generationId).toMatch(/^[0-9a-f-]{36}$/);
   return { id: res.body.generationId, assistantMessageId: res.body.assistantMessageId };
@@ -146,45 +152,55 @@ async function readStream(port: number, id: string, signal?: AbortSignal): Promi
 }
 
 describe('model discovery', () => {
-  it('lists models from the provider', async () => {
+  it('lists models grouped by provider', async () => {
     const res = await request(app).get('/api/models');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ models: ['mock-model-a', 'mock-model-b'] });
+    expect(res.body).toEqual({
+      groups: [
+        {
+          providerId: 'mock',
+          name: 'mock',
+          status: 'available',
+          stale: false,
+          models: ['mock-model-a', 'mock-model-b'],
+        },
+      ],
+    });
   });
 
-  it('returns PROVIDER_UNAVAILABLE when the provider is unreachable', async () => {
-    const dead = new LlamaCppProvider({ baseUrl: 'http://127.0.0.1:1', timeoutMs: 500 });
+  it('an unreachable provider lists as unavailable and generations are PROVIDER_UNAVAILABLE', async () => {
     const deadManager = new GenerationManager({
-      provider: dead,
       timeoutMs: 500,
       retentionMs: 60000,
       maxGenerations: 10,
     });
-    const deadApp = createApp({
-      config,
-      logger,
-      provider: dead,
-      store,
-      userId: () => USER,
-      generations: {
-        manager: deadManager,
-        store,
-        userId: () => USER,
-        contextTokens: 4096,
-        reservedOutputTokens: 2048,
-        providerId: () => 'local',
-        logger,
-      },
-    });
+    const deadApp = await composeApp('http://127.0.0.1:1', deadManager);
     const res = await request(deadApp).get('/api/models');
-    expect(res.status).toBe(502);
-    expect(res.body.error.code).toBe('PROVIDER_UNAVAILABLE');
+    expect(res.status).toBe(200);
+    expect(res.body.groups[0]).toMatchObject({
+      providerId: 'mock',
+      status: 'unavailable',
+      models: [],
+    });
     const conversationId = await createConvo(deadApp);
     const gen = await request(deadApp)
       .post('/api/generations')
-      .send({ conversationId, model: 'x', content: 'hi' });
+      .send({ conversationId, providerId: 'mock', model: 'x', content: 'hi' });
     expect(gen.status).toBe(502);
     expect(gen.body.error.code).toBe('PROVIDER_UNAVAILABLE');
+  });
+
+  it('GET /api/providers never exposes the api key (INV-03/INV-04)', async () => {
+    const res = await request(app).get('/api/providers');
+    expect(res.status).toBe(200);
+    const body = JSON.stringify(res.body);
+    expect(body).not.toContain('sk-test-secret-do-not-leak');
+    expect(body).not.toContain('baseUrl');
+    expect(res.body.providers[0]).toMatchObject({
+      id: 'mock',
+      kind: 'openai-compatible',
+      status: 'available',
+    });
   });
 });
 
@@ -201,7 +217,7 @@ describe('generations', () => {
     const conversationId = await createConvo();
     const res = await request(app)
       .post('/api/generations')
-      .send({ conversationId, model: 'nope', content: 'hi' });
+      .send({ conversationId, providerId: 'mock', model: 'nope', content: 'hi' });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('MODEL_NOT_FOUND');
   });
@@ -209,6 +225,7 @@ describe('generations', () => {
   it('rejects unknown fields (INV-02) and bad shapes', async () => {
     const res = await request(app).post('/api/generations').send({
       conversationId: USER,
+      providerId: 'mock',
       model: 'mock-model-a',
       content: 'hi',
       surprise: true,
@@ -235,34 +252,17 @@ describe('generations', () => {
         { content: 'c', delayMs: 5 },
       ],
     });
-    const slowProvider = new LlamaCppProvider({ baseUrl: slow.baseUrl, timeoutMs: 2000 });
     const slowManager = new GenerationManager({
-      provider: slowProvider,
       timeoutMs: 2000,
       retentionMs: 60000,
       maxGenerations: 10,
       logger,
     });
-    const slowApp = createApp({
-      config,
-      logger,
-      provider: slowProvider,
-      store,
-      userId: () => USER,
-      generations: {
-        manager: slowManager,
-        store,
-        userId: () => USER,
-        contextTokens: 4096,
-        reservedOutputTokens: 2048,
-        providerId: () => 'local',
-        logger,
-      },
-    });
+    const slowApp = await composeApp(slow.baseUrl, slowManager);
     const conversationId = await createConvo(slowApp);
     const res = await request(slowApp)
       .post('/api/generations')
-      .send({ conversationId, model: 'mock-model-a', content: 'x' });
+      .send({ conversationId, providerId: 'mock', model: 'mock-model-a', content: 'x' });
     const id = res.body.generationId;
     await new Promise((r) => setTimeout(r, 30)); // first chunk delivered
     const cancel = await request(slowApp).post(`/api/generations/${id}/cancel`);
@@ -288,12 +288,15 @@ describe('generations', () => {
       },
     };
     const m = new GenerationManager({
-      provider: fake,
       timeoutMs: 60_000,
       retentionMs: 60_000,
       maxGenerations: 10,
     });
-    const { id } = await m.create({ model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+    const { id } = await m.start({
+      model: 'm',
+      provider: fake,
+      messages: [{ role: 'user', content: 'hi' }],
+    });
     // Cancel while the provider stream is still open, then let it complete.
     m.cancel(id);
     expect(m.snapshot(id)?.state).toBe('cancelled');
@@ -313,34 +316,17 @@ describe('generations', () => {
         res.end();
       },
     });
-    const p = new LlamaCppProvider({ baseUrl: broken.baseUrl, timeoutMs: 2000 });
     const m = new GenerationManager({
-      provider: p,
       timeoutMs: 2000,
       retentionMs: 60000,
       maxGenerations: 10,
       logger,
     });
-    const a = createApp({
-      config,
-      logger,
-      provider: p,
-      store,
-      userId: () => USER,
-      generations: {
-        manager: m,
-        store,
-        userId: () => USER,
-        contextTokens: 4096,
-        reservedOutputTokens: 2048,
-        providerId: () => 'local',
-        logger,
-      },
-    });
+    const a = await composeApp(broken.baseUrl, m);
     const conversationId = await createConvo(a);
     const res = await request(a)
       .post('/api/generations')
-      .send({ conversationId, model: 'mock-model-a', content: 'x' });
+      .send({ conversationId, providerId: 'mock', model: 'mock-model-a', content: 'x' });
     const done = await waitForTerminal(m, res.body.generationId);
     expect(done.state).toBe('failed');
     expect(JSON.stringify(done)).not.toMatch(/not json/i);
@@ -354,34 +340,17 @@ describe('generations', () => {
         res.end(JSON.stringify({ secret_upstream_detail: 'do-not-leak' }));
       },
     });
-    const p = new LlamaCppProvider({ baseUrl: failing.baseUrl, timeoutMs: 2000 });
     const m = new GenerationManager({
-      provider: p,
       timeoutMs: 2000,
       retentionMs: 60000,
       maxGenerations: 10,
       logger,
     });
-    const a = createApp({
-      config,
-      logger,
-      provider: p,
-      store,
-      userId: () => USER,
-      generations: {
-        manager: m,
-        store,
-        userId: () => USER,
-        contextTokens: 4096,
-        reservedOutputTokens: 2048,
-        providerId: () => 'local',
-        logger,
-      },
-    });
+    const a = await composeApp(failing.baseUrl, m);
     const conversationId = await createConvo(a);
     const res = await request(a)
       .post('/api/generations')
-      .send({ conversationId, model: 'mock-model-a', content: 'x' });
+      .send({ conversationId, providerId: 'mock', model: 'mock-model-a', content: 'x' });
     const done = await waitForTerminal(m, res.body.generationId);
     expect(done.state).toBe('failed');
     expect(JSON.stringify(done)).not.toContain('do-not-leak');
@@ -402,34 +371,17 @@ describe('generations', () => {
         // never ends
       },
     });
-    const p = new LlamaCppProvider({ baseUrl: hanging.baseUrl, timeoutMs: 2000 });
     const m = new GenerationManager({
-      provider: p,
       timeoutMs: 80,
       retentionMs: 60000,
       maxGenerations: 10,
       logger,
     });
-    const a = createApp({
-      config,
-      logger,
-      provider: p,
-      store,
-      userId: () => USER,
-      generations: {
-        manager: m,
-        store,
-        userId: () => USER,
-        contextTokens: 4096,
-        reservedOutputTokens: 2048,
-        providerId: () => 'local',
-        logger,
-      },
-    });
+    const a = await composeApp(hanging.baseUrl, m);
     const conversationId = await createConvo(a);
     const res = await request(a)
       .post('/api/generations')
-      .send({ conversationId, model: 'mock-model-a', content: 'x' });
+      .send({ conversationId, providerId: 'mock', model: 'mock-model-a', content: 'x' });
     const done = await waitForTerminal(m, res.body.generationId);
     expect(done.state).toBe('timed_out');
     await hanging.close();
@@ -493,36 +445,19 @@ describe('SSE observation', () => {
         { content: 'three', delayMs: 5 },
       ],
     });
-    const p = new LlamaCppProvider({ baseUrl: slow.baseUrl, timeoutMs: 2000 });
     const m = new GenerationManager({
-      provider: p,
       timeoutMs: 2000,
       retentionMs: 60000,
       maxGenerations: 10,
       logger,
     });
-    const a = createApp({
-      config,
-      logger,
-      provider: p,
-      store,
-      userId: () => USER,
-      generations: {
-        manager: m,
-        store,
-        userId: () => USER,
-        contextTokens: 4096,
-        reservedOutputTokens: 2048,
-        providerId: () => 'local',
-        logger,
-      },
-    });
+    const a = await composeApp(slow.baseUrl, m);
     const { port, close } = await listen(a);
     try {
       const conversationId = await createConvo(a);
       const start = await request(a)
         .post('/api/generations')
-        .send({ conversationId, model: 'mock-model-a', content: 'x' });
+        .send({ conversationId, providerId: 'mock', model: 'mock-model-a', content: 'x' });
       const id = start.body.generationId;
       const ac = new AbortController();
       const streamPromise = fetch(`http://127.0.0.1:${port}/api/generations/${id}/stream`, {
@@ -549,36 +484,19 @@ describe('SSE observation', () => {
         { content: 'late', delayMs: 5 },
       ],
     });
-    const p = new LlamaCppProvider({ baseUrl: slow.baseUrl, timeoutMs: 2000 });
     const m = new GenerationManager({
-      provider: p,
       timeoutMs: 2000,
       retentionMs: 60000,
       maxGenerations: 10,
       logger,
     });
-    const a = createApp({
-      config,
-      logger,
-      provider: p,
-      store,
-      userId: () => USER,
-      generations: {
-        manager: m,
-        store,
-        userId: () => USER,
-        contextTokens: 4096,
-        reservedOutputTokens: 2048,
-        providerId: () => 'local',
-        logger,
-      },
-    });
+    const a = await composeApp(slow.baseUrl, m);
     const { port, close } = await listen(a);
     try {
       const conversationId = await createConvo(a);
       const start = await request(a)
         .post('/api/generations')
-        .send({ conversationId, model: 'mock-model-a', content: 'x' });
+        .send({ conversationId, providerId: 'mock', model: 'mock-model-a', content: 'x' });
       const id = start.body.generationId;
       await new Promise((r) => setTimeout(r, 40)); // 'early ' delivered
       const text = await fetch(`http://127.0.0.1:${port}/api/generations/${id}/stream`).then(
@@ -625,14 +543,14 @@ describe('SSE observation', () => {
 describe('cleanup and eviction', () => {
   it('terminal generations are evicted after the retention window', async () => {
     const m = new GenerationManager({
-      provider: new LlamaCppProvider({ baseUrl: mock.baseUrl, timeoutMs: 2000 }),
       timeoutMs: 2000,
       retentionMs: 40,
       maxGenerations: 100,
       logger,
     });
-    const { id } = await m.create({
+    const { id } = await m.start({
       model: 'mock-model-a',
+      provider: testProvider(mock.baseUrl),
       messages: [{ role: 'user', content: 'hi' }],
     });
     await waitForTerminal(m, id, 5000);
@@ -644,19 +562,27 @@ describe('cleanup and eviction', () => {
 
   it('the number of retained generations is capped (oldest terminal first)', async () => {
     const m = new GenerationManager({
-      provider: new LlamaCppProvider({ baseUrl: mock.baseUrl, timeoutMs: 2000 }),
       timeoutMs: 2000,
       retentionMs: 60_000,
       maxGenerations: 2,
       logger,
     });
-    const first = await m.create({
+    const first = await m.start({
       model: 'mock-model-a',
+      provider: testProvider(mock.baseUrl),
       messages: [{ role: 'user', content: 'hi' }],
     });
     await waitForTerminal(m, first.id, 5000);
-    await m.create({ model: 'mock-model-a', messages: [{ role: 'user', content: 'hi' }] });
-    await m.create({ model: 'mock-model-a', messages: [{ role: 'user', content: 'hi' }] });
+    await m.start({
+      model: 'mock-model-a',
+      provider: testProvider(mock.baseUrl),
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    await m.start({
+      model: 'mock-model-a',
+      provider: testProvider(mock.baseUrl),
+      messages: [{ role: 'user', content: 'hi' }],
+    });
     expect(m.size).toBe(2);
     expect(m.snapshot(first.id)).toBeNull();
   });

@@ -25,8 +25,35 @@ export interface GenerationSnapshotDTO {
   error?: string;
 }
 
-export interface ModelListDTO {
+// ---------- Phase 5: providers and models ----------
+
+/** Model discovery is grouped by provider; ids are opaque strings. */
+export interface ModelGroupDTO {
+  providerId: string;
+  name: string;
+  status: 'available' | 'unavailable' | 'disabled';
+  /** True when the list is served from the last successful refresh that is
+   * now past its TTL or whose latest refresh failed. */
+  stale: boolean;
   models: string[];
+}
+
+export interface ModelListDTO {
+  groups: ModelGroupDTO[];
+}
+
+/** Non-sensitive provider info (INV-03/INV-04: never apiKey, never baseUrl). */
+export interface ProviderInfoDTO {
+  id: string;
+  name: string;
+  kind: 'openai-compatible';
+  status: 'available' | 'unavailable' | 'disabled';
+  capabilities: { vision?: boolean; reasoning?: boolean };
+  contextTokens?: number;
+}
+
+export interface ProviderListDTO {
+  providers: ProviderInfoDTO[];
 }
 
 // ---------- Phase 3: conversations ----------

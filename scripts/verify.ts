@@ -355,7 +355,7 @@ async function main(): Promise<number> {
     conversationId = String((convo.body as { id: string }).id);
     const start = await request(port, 'POST', '/api/generations', {
       headers: authHeaders(admin),
-      body: { conversationId, model: 'mock-model-a', content: 'Hello there' },
+      body: { conversationId, providerId: 'local', model: 'mock-model-a', content: 'Hello there' },
     });
     if (start.status !== 202 || !start.body) {
       throw new Error(`expected 202 + generationId, got ${start.status}`);
@@ -419,7 +419,7 @@ async function main(): Promise<number> {
     }
     const write = await request(port, 'POST', '/api/generations', {
       headers: authHeaders(mallory),
-      body: { conversationId, model: 'mock-model-a', content: 'let me in' },
+      body: { conversationId, providerId: 'local', model: 'mock-model-a', content: 'let me in' },
     });
     if (write.status !== 404) {
       throw new Error(`expected 404 on foreign generation, got ${write.status}`);

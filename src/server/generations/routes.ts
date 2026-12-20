@@ -7,12 +7,16 @@ import { parseBody, parseParams, UUID_RE } from '../validation.js';
 import { isTerminal, type GenerationEvent, type GenerationManager } from './manager.js';
 import type { ConversationStore } from '../storage/conversations.js';
 import { assemblePrompt } from '../storage/prompt.js';
+import type { ProviderRegistry } from '../providers/registry.js';
 import { uuid } from '../util.js';
 
 const idParam = z.strictObject({ id: z.string().regex(UUID_RE) });
 
+const providerIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+
 const startSchema = z.strictObject({
   conversationId: z.string().regex(UUID_RE),
+  providerId: providerIdSchema,
   model: z.string().min(1).max(200),
   content: z
     .string()
@@ -27,12 +31,11 @@ function sse(res: Response, id: number, event: string, data: unknown): void {
 export interface GenerationRouteDeps {
   manager: GenerationManager;
   store: ConversationStore;
+  /** Phase 5: (providerId, modelId) validation and provider resolution. */
+  registry: ProviderRegistry;
   /** Resolves the acting user id (session in Phase 4+). */
   userId: (req: Request) => string;
-  contextTokens: number;
   reservedOutputTokens: number;
-  /** Provider/model attribution recorded on assistant blocks (informational). */
-  providerId: () => string;
   logger?: { warn: (msg: string, fields?: Record<string, unknown>) => void };
 }
 
@@ -43,11 +46,12 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
     try {
       const body = parseBody(startSchema, req);
       const userId = deps.userId(req);
-      const { conversationId, model, content } = body;
+      const { conversationId, providerId, model, content } = body;
 
       // Everything below runs under the conversation lock: parse →
-      // generation-in-progress → prompt budget → durable user message →
-      // start (registration is synchronous, so INV-13 holds).
+      // generation-in-progress → provider/model validation → prompt budget →
+      // durable user message → start (registration is synchronous, so INV-13
+      // holds).
       const result = await deps.store.withConversationLock(userId, conversationId, async () => {
         const r = await deps.store.get(userId, conversationId);
         if (r.kind === 'missing') throw new AppError(ErrorCode.NOT_FOUND, 'Conversation not found');
@@ -63,10 +67,11 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
             'A generation is already in progress for this conversation',
           );
         }
-        // The model is required and validated against the discovered list.
-        await deps.manager.validateModel(model);
+        // INV-18: the (providerId, modelId) pair is validated against the
+        // server-side model cache; the browser's pair is untrusted.
+        const provider = await deps.registry.validatePair(providerId, model);
         const prompt = assemblePrompt(r.doc, content, {
-          contextTokens: deps.contextTokens,
+          contextTokens: deps.registry.contextTokensFor(providerId),
           reservedOutputTokens: deps.reservedOutputTokens,
         });
         const userMessageId = uuid();
@@ -84,6 +89,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
           assistantMessageId,
           userMessageId,
           model,
+          provider,
           messages: prompt.messages,
           onTerminal: async (t) => {
             // INV-07: exactly-once canonical write with the matching status.
@@ -97,7 +103,7 @@ export function generationsRouter(deps: GenerationRouteDeps): Router {
                     : t.state === 'timed_out'
                       ? 'timed_out'
                       : 'failed',
-              provider: deps.providerId(),
+              provider: providerId,
               model,
               content: t.content,
               reasoning: t.reasoning.length > 0 ? t.reasoning : undefined,

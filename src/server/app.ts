@@ -10,8 +10,9 @@ import { AppError } from './errors.js';
 import type { Logger } from './logger.js';
 import { healthRouter } from './routes/health.js';
 import { modelsRouter } from './routes/models.js';
+import { providersRouter } from './routes/providers.js';
 import { conversationsRouter } from './routes/conversations.js';
-import type { ChatProvider } from './providers/types.js';
+import type { ProviderRegistry } from './providers/registry.js';
 import { generationsRouter } from './generations/routes.js';
 import type { GenerationRouteDeps } from './generations/routes.js';
 import type { ConversationStore } from './storage/conversations.js';
@@ -34,7 +35,8 @@ export interface CreateAppOptions {
   config: Config;
   logger?: Logger;
   jsonLimit?: string;
-  provider?: ChatProvider | null;
+  /** Phase 5: multi-provider registry (models + generation validation). */
+  registry?: ProviderRegistry | null;
   generations?: GenerationRouteDeps | null;
   store?: ConversationStore | null;
   /**
@@ -56,7 +58,7 @@ function errorBody(code: ErrorCode, message: string, details?: Record<string, un
 }
 
 export function createApp(options: CreateAppOptions) {
-  const { config, logger, provider, generations, store, auth } = options;
+  const { config, logger, registry, generations, store, auth } = options;
   const app = express();
 
   app.disable('x-powered-by');
@@ -86,8 +88,9 @@ export function createApp(options: CreateAppOptions) {
     const authn = requireAuth(auth.sessions, auth.users);
     const guard = [authn, requireCsrf] as RequestHandler[];
 
-    if (provider) {
-      app.use('/api/models', authn, modelsRouter(provider));
+    if (registry) {
+      app.use('/api/models', authn, modelsRouter(registry));
+      app.use('/api/providers', authn, providersRouter(registry));
     }
     if (store) {
       app.use(
@@ -105,7 +108,10 @@ export function createApp(options: CreateAppOptions) {
     }
   } else {
     // Pre-auth composition (Phase 2/3 tests): identity from the fallback.
-    app.use('/api/models', modelsRouter(provider ?? null));
+    if (registry) {
+      app.use('/api/models', modelsRouter(registry));
+      app.use('/api/providers', providersRouter(registry));
+    }
     if (store) {
       app.use(
         '/api/conversations',

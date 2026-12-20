@@ -14,6 +14,8 @@ export interface MockProviderOptions {
   script?: Array<{ content?: string; reasoning?: string; delayMs?: number }>;
   /** Overrides everything: called for /v1/chat/completions. */
   onRequest?: (req: IncomingMessage, res: ServerResponse, body: unknown) => void;
+  /** Overrides GET /v1/models (bad shapes, redirects, …). */
+  onModelsRequest?: (req: IncomingMessage, res: ServerResponse) => void;
 }
 
 export interface MockProvider {
@@ -56,6 +58,11 @@ export async function startMockProvider(opts: MockProviderOptions = {}): Promise
       // listing always works so generation creation can proceed.
       if (opts.onRequest && req.method === 'POST' && req.url === '/v1/chat/completions') {
         opts.onRequest(req, res, body);
+        return;
+      }
+
+      if (req.method === 'GET' && req.url === '/v1/models' && opts.onModelsRequest) {
+        opts.onModelsRequest(req, res);
         return;
       }
 

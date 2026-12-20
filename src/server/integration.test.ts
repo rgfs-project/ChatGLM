@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createLogger } from './logger.js';
-import { LlamaCppProvider } from './providers/llamacpp.js';
+import { ProviderRegistry } from './providers/registry.js';
+import { testRegistry, mockProviderConfig } from './testsupport.js';
 import { startMockProvider, type MockProvider } from './providers/mock.js';
 import { GenerationManager } from './generations/manager.js';
 import { ConversationStore } from './storage/conversations.js';
@@ -27,36 +28,48 @@ let app: Express;
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'chatglm-int-'));
   mock = await startMockProvider();
-  const provider = new LlamaCppProvider({ baseUrl: mock.baseUrl, timeoutMs: 2000 });
   store = new ConversationStore(root);
   manager = new GenerationManager({
-    provider,
     timeoutMs: 2000,
     retentionMs: 60_000,
     maxGenerations: 100,
     logger,
   });
-  app = createApp({
-    config,
+  app = await composeApp(mock.baseUrl, manager);
+});
+
+/** Registry-backed app over the shared data root with one 'mock' provider. */
+async function composeApp(
+  baseUrl: string,
+  m: GenerationManager,
+  cfg: Config = config,
+  extraProviders: Parameters<typeof testRegistry>[3] = [],
+  reservedOutputTokens = 2048,
+): Promise<Express> {
+  const reg = await testRegistry(root, cfg, logger, [
+    mockProviderConfig('mock', baseUrl),
+    ...extraProviders,
+  ]);
+  return createApp({
+    config: cfg,
     logger,
-    provider,
+    registry: reg,
     store,
     userId: () => USER,
     generations: {
-      manager,
+      manager: m,
       store,
+      registry: reg,
       userId: () => USER,
-      contextTokens: 4096,
-      reservedOutputTokens: 2048,
-      providerId: () => 'local',
+      reservedOutputTokens,
       logger,
     },
   });
-});
+}
 
 afterEach(async () => {
   await mock.close();
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 async function createConversation(title?: string): Promise<string> {
@@ -163,9 +176,12 @@ describe('conversations API', () => {
 describe('generation flow (contracts §4)', () => {
   it('INV-08: user message is durable before 202; INV-07: assistant written once', async () => {
     const id = await createConversation();
-    const res = await request(app)
-      .post('/api/generations')
-      .send({ conversationId: id, model: 'mock-model-a', content: 'Hello there' });
+    const res = await request(app).post('/api/generations').send({
+      conversationId: id,
+      providerId: 'mock',
+      model: 'mock-model-a',
+      content: 'Hello there',
+    });
     expect(res.status).toBe(202);
     const { generationId, userMessageId, assistantMessageId } = res.body;
     expect(userMessageId).toMatch(/^[0-9a-f-]{36}$/);
@@ -190,7 +206,7 @@ describe('generation flow (contracts §4)', () => {
     expect(messages[1].content).toBe('Hello world');
     expect(messages[1].reasoning).toBe('thinking about it');
     expect(messages[1].status).toBe('complete');
-    expect(messages[1].provider).toBe('local');
+    expect(messages[1].provider).toBe('mock');
     expect(messages[1].model).toBe('mock-model-a');
 
     // Auto-title from the first user message.
@@ -207,34 +223,17 @@ describe('generation flow (contracts §4)', () => {
         res.end(JSON.stringify({ error: 'boom' }));
       },
     });
-    const provider = new LlamaCppProvider({ baseUrl: failing.baseUrl, timeoutMs: 1000 });
     const m = new GenerationManager({
-      provider,
       timeoutMs: 1000,
       retentionMs: 60000,
       maxGenerations: 10,
       logger,
     });
-    const failingApp = createApp({
-      config,
-      logger,
-      provider,
-      store,
-      userId: () => USER,
-      generations: {
-        manager: m,
-        store,
-        userId: () => USER,
-        contextTokens: 4096,
-        reservedOutputTokens: 2048,
-        providerId: () => 'local',
-        logger,
-      },
-    });
+    const failingApp = await composeApp(failing.baseUrl, m);
     const id = await createConversation();
     const res = await request(failingApp)
       .post('/api/generations')
-      .send({ conversationId: id, model: 'mock-model-a', content: 'q' });
+      .send({ conversationId: id, providerId: 'mock', model: 'mock-model-a', content: 'q' });
     expect(res.status).toBe(202);
     const snap = await waitForTerminalState(m, res.body.generationId);
     expect(snap.state).toBe('failed');
@@ -254,38 +253,21 @@ describe('generation flow (contracts §4)', () => {
         { content: 'b', delayMs: 500 },
       ],
     });
-    const provider = new LlamaCppProvider({ baseUrl: slow.baseUrl, timeoutMs: 2000 });
     const m = new GenerationManager({
-      provider,
       timeoutMs: 2000,
       retentionMs: 60000,
       maxGenerations: 10,
       logger,
     });
-    const slowApp = createApp({
-      config,
-      logger,
-      provider,
-      store,
-      userId: () => USER,
-      generations: {
-        manager: m,
-        store,
-        userId: () => USER,
-        contextTokens: 4096,
-        reservedOutputTokens: 2048,
-        providerId: () => 'local',
-        logger,
-      },
-    });
+    const slowApp = await composeApp(slow.baseUrl, m);
     const id = await createConversation();
     const first = await request(slowApp)
       .post('/api/generations')
-      .send({ conversationId: id, model: 'mock-model-a', content: 'one' });
+      .send({ conversationId: id, providerId: 'mock', model: 'mock-model-a', content: 'one' });
     expect(first.status).toBe(202);
     const second = await request(slowApp)
       .post('/api/generations')
-      .send({ conversationId: id, model: 'mock-model-a', content: 'two' });
+      .send({ conversationId: id, providerId: 'mock', model: 'mock-model-a', content: 'two' });
     expect(second.status).toBe(409);
     expect(second.body.error.code).toBe('GENERATION_IN_PROGRESS');
     // The rejected request persisted nothing.
@@ -299,26 +281,16 @@ describe('generation flow (contracts §4)', () => {
 
   it('CONTEXT_TOO_LARGE when the newest message alone cannot fit', async () => {
     const smallConfig = { ...config, DEFAULT_CONTEXT_TOKENS: 1 } as Config;
-    const smallApp = createApp({
-      config: smallConfig,
-      logger,
-      provider: new LlamaCppProvider({ baseUrl: mock.baseUrl, timeoutMs: 1000 }),
-      store,
-      userId: () => USER,
-      generations: {
-        manager,
-        store,
-        userId: () => USER,
-        contextTokens: 1,
-        reservedOutputTokens: 1,
-        providerId: () => 'local',
-        logger,
-      },
-    });
+    const smallApp = await composeApp(mock.baseUrl, manager, smallConfig, [], 1);
     const id = await createConversation();
     const res = await request(smallApp)
       .post('/api/generations')
-      .send({ conversationId: id, model: 'mock-model-a', content: 'x'.repeat(100) });
+      .send({
+        conversationId: id,
+        providerId: 'mock',
+        model: 'mock-model-a',
+        content: 'x'.repeat(100),
+      });
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe('CONTEXT_TOO_LARGE');
     // Nothing was persisted (no user message, no generation).
@@ -333,34 +305,17 @@ describe('generation flow (contracts §4)', () => {
         { content: 'b', delayMs: 400 },
       ],
     });
-    const provider = new LlamaCppProvider({ baseUrl: slow.baseUrl, timeoutMs: 2000 });
     const m = new GenerationManager({
-      provider,
       timeoutMs: 2000,
       retentionMs: 60000,
       maxGenerations: 10,
       logger,
     });
-    const slowApp = createApp({
-      config,
-      logger,
-      provider,
-      store,
-      userId: () => USER,
-      generations: {
-        manager: m,
-        store,
-        userId: () => USER,
-        contextTokens: 4096,
-        reservedOutputTokens: 2048,
-        providerId: () => 'local',
-        logger,
-      },
-    });
+    const slowApp = await composeApp(slow.baseUrl, m);
     const id = await createConversation();
     const start = await request(slowApp)
       .post('/api/generations')
-      .send({ conversationId: id, model: 'mock-model-a', content: 'q' });
+      .send({ conversationId: id, providerId: 'mock', model: 'mock-model-a', content: 'q' });
     expect(start.status).toBe(202);
     await new Promise((r) => setTimeout(r, 20));
     const del = await request(slowApp).delete(`/api/conversations/${id}`);
@@ -380,7 +335,7 @@ describe('generation flow (contracts §4)', () => {
     const id = await createConversation();
     const res = await request(app)
       .post('/api/generations')
-      .send({ conversationId: id, model: 'nope', content: 'x' });
+      .send({ conversationId: id, providerId: 'mock', model: 'nope', content: 'x' });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('MODEL_NOT_FOUND');
     const convo = await request(app).get(`/api/conversations/${id}`);
@@ -389,38 +344,23 @@ describe('generation flow (contracts §4)', () => {
 
   it('restart persistence: a fresh store on the same DATA_DIR sees everything', async () => {
     const id = await createConversation();
-    const res = await request(app)
-      .post('/api/generations')
-      .send({ conversationId: id, model: 'mock-model-a', content: 'persist me' });
+    const res = await request(app).post('/api/generations').send({
+      conversationId: id,
+      providerId: 'mock',
+      model: 'mock-model-a',
+      content: 'persist me',
+    });
     await waitForTerminalState(res.body.generationId);
     await waitForMessages(id, 2);
 
     // Simulate a restart with a brand-new composition over the same root.
-    const provider2 = new LlamaCppProvider({ baseUrl: mock.baseUrl, timeoutMs: 1000 });
-    const store2 = new ConversationStore(root);
     const manager2 = new GenerationManager({
-      provider: provider2,
       timeoutMs: 1000,
       retentionMs: 60000,
       maxGenerations: 10,
       logger,
     });
-    const app2 = createApp({
-      config,
-      logger,
-      provider: provider2,
-      store: store2,
-      userId: () => USER,
-      generations: {
-        manager: manager2,
-        store: store2,
-        userId: () => USER,
-        contextTokens: 4096,
-        reservedOutputTokens: 2048,
-        providerId: () => 'local',
-        logger,
-      },
-    });
+    const app2 = await composeApp(mock.baseUrl, manager2);
     const list = await request(app2).get('/api/conversations');
     expect(list.body.conversations).toHaveLength(1);
     const convo = await request(app2).get(`/api/conversations/${id}`);
@@ -438,5 +378,235 @@ describe('index rebuild script target', () => {
     expect(count).toBe(1);
     const list = await request(app).get('/api/conversations');
     expect(list.body.conversations.map((c: { id: string }) => c.id)).toContain(id);
+  });
+});
+
+describe('multi-provider (Phase 5)', () => {
+  it('lists two providers with grouped models; no secrets in any DTO (INV-03/04)', async () => {
+    const alpha = await startMockProvider({ models: ['alpha-1'] });
+    const beta = await startMockProvider({ models: ['beta-1', 'beta-2'] });
+    try {
+      const m = new GenerationManager({
+        timeoutMs: 2000,
+        retentionMs: 60000,
+        maxGenerations: 10,
+        logger,
+      });
+      const reg = await testRegistry(root, config, logger, [
+        mockProviderConfig('alpha', alpha.baseUrl, { apiKey: 'sk-alpha-secret' }),
+        mockProviderConfig('beta', beta.baseUrl),
+      ]);
+      const twoApp = createApp({
+        config,
+        logger,
+        registry: reg,
+        store,
+        userId: () => USER,
+        generations: {
+          manager: m,
+          store,
+          registry: reg,
+          userId: () => USER,
+          reservedOutputTokens: 2048,
+          logger,
+        },
+      });
+
+      const models = await request(twoApp).get('/api/models');
+      expect(models.status).toBe(200);
+      const groups = models.body.groups as Array<{
+        providerId: string;
+        status: string;
+        stale: boolean;
+        models: string[];
+      }>;
+      expect(groups.map((g) => g.providerId)).toEqual(['alpha', 'beta']);
+      const alphaGroup = groups.find((g) => g.providerId === 'alpha');
+      const betaGroup = groups.find((g) => g.providerId === 'beta');
+      if (!alphaGroup || !betaGroup) throw new Error('missing group');
+      expect(alphaGroup).toMatchObject({ status: 'available', stale: false });
+      expect(alphaGroup.models).toEqual(['alpha-1']);
+      expect(betaGroup.models).toEqual(['beta-1', 'beta-2']);
+
+      const providers = await request(twoApp).get('/api/providers');
+      expect(providers.status).toBe(200);
+      const body = JSON.stringify(providers.body);
+      expect(body).not.toContain('sk-alpha-secret');
+      expect(body).not.toContain('baseUrl');
+      expect(body).not.toContain('http://127');
+      expect(providers.body.providers).toHaveLength(2);
+    } finally {
+      await alpha.close();
+      await beta.close();
+    }
+  });
+
+  it('INV-18: a pair valid on A but sent against B is MODEL_NOT_FOUND; unknown provider is PROVIDER_NOT_FOUND', async () => {
+    const alpha = await startMockProvider({ models: ['alpha-1'] });
+    const beta = await startMockProvider({ models: ['beta-1'] });
+    try {
+      const m = new GenerationManager({
+        timeoutMs: 2000,
+        retentionMs: 60000,
+        maxGenerations: 10,
+        logger,
+      });
+      const reg = await testRegistry(root, config, logger, [
+        mockProviderConfig('alpha', alpha.baseUrl),
+        mockProviderConfig('beta', beta.baseUrl),
+      ]);
+      const twoApp = createApp({
+        config,
+        logger,
+        registry: reg,
+        store,
+        userId: () => USER,
+        generations: {
+          manager: m,
+          store,
+          registry: reg,
+          userId: () => USER,
+          reservedOutputTokens: 2048,
+          logger,
+        },
+      });
+
+      const id = await createConversation();
+      // 'alpha-1' is a real model — but not on beta.
+      const wrongProvider = await request(twoApp)
+        .post('/api/generations')
+        .send({ conversationId: id, providerId: 'beta', model: 'alpha-1', content: 'hi' });
+      expect(wrongProvider.status).toBe(400);
+      expect(wrongProvider.body.error.code).toBe('MODEL_NOT_FOUND');
+
+      const unknownProvider = await request(twoApp)
+        .post('/api/generations')
+        .send({ conversationId: id, providerId: 'ghost', model: 'alpha-1', content: 'hi' });
+      expect(unknownProvider.status).toBe(400);
+      expect(unknownProvider.body.error.code).toBe('PROVIDER_NOT_FOUND');
+
+      // Neither failed attempt persisted a user message.
+      const convo = await request(twoApp).get(`/api/conversations/${id}`);
+      expect(convo.body.messages).toHaveLength(0);
+    } finally {
+      await alpha.close();
+      await beta.close();
+    }
+  });
+
+  it('provider A → B continuity in one conversation; attribution follows the pair', async () => {
+    const alpha = await startMockProvider({ models: ['alpha-1'] });
+    const beta = await startMockProvider({ models: ['beta-1'] });
+    try {
+      const m = new GenerationManager({
+        timeoutMs: 2000,
+        retentionMs: 60000,
+        maxGenerations: 10,
+        logger,
+      });
+      const reg = await testRegistry(root, config, logger, [
+        mockProviderConfig('alpha', alpha.baseUrl),
+        mockProviderConfig('beta', beta.baseUrl),
+      ]);
+      const twoApp = createApp({
+        config,
+        logger,
+        registry: reg,
+        store,
+        userId: () => USER,
+        generations: {
+          manager: m,
+          store,
+          registry: reg,
+          userId: () => USER,
+          reservedOutputTokens: 2048,
+          logger,
+        },
+      });
+
+      const id = await createConversation();
+      const first = await request(twoApp)
+        .post('/api/generations')
+        .send({ conversationId: id, providerId: 'alpha', model: 'alpha-1', content: 'one' });
+      expect(first.status).toBe(202);
+      await waitForTerminalState(m, first.body.generationId);
+      await waitForMessages(id, 2);
+
+      const second = await request(twoApp)
+        .post('/api/generations')
+        .send({ conversationId: id, providerId: 'beta', model: 'beta-1', content: 'two' });
+      expect(second.status).toBe(202);
+      await waitForTerminalState(m, second.body.generationId);
+      await waitForMessages(id, 4);
+
+      const convo = await request(twoApp).get(`/api/conversations/${id}`);
+      const messages = convo.body.messages;
+      expect(messages).toHaveLength(4);
+      expect(messages[1]).toMatchObject({ role: 'assistant', provider: 'alpha', model: 'alpha-1' });
+      expect(messages[3]).toMatchObject({ role: 'assistant', provider: 'beta', model: 'beta-1' });
+      // Both assistant bodies came from the shared mock script.
+      expect(messages[1].content).toBe('Hello world');
+      expect(messages[3].content).toBe('Hello world');
+    } finally {
+      await alpha.close();
+      await beta.close();
+    }
+  });
+
+  it('removing a provider from config never touches conversations', async () => {
+    const id = await createConversation();
+    const gen = await request(app)
+      .post('/api/generations')
+      .send({ conversationId: id, providerId: 'mock', model: 'mock-model-a', content: 'keep' });
+    expect(gen.status).toBe(202);
+    await waitForTerminalState(gen.body.generationId);
+    await waitForMessages(id, 2);
+
+    // Rewrite providers.json without the provider, then a fresh composition.
+    await writeFile(
+      join(root, '_system', 'providers.json'),
+      JSON.stringify({ providers: [] }, null, 2),
+      'utf8',
+    );
+    const m2 = new GenerationManager({
+      timeoutMs: 2000,
+      retentionMs: 60000,
+      maxGenerations: 10,
+      logger,
+    });
+    const reg2 = new ProviderRegistry({ dataRoot: root, config, logger });
+    await reg2.load();
+    const emptiedApp = createApp({
+      config,
+      logger,
+      registry: reg2,
+      store,
+      userId: () => USER,
+      generations: {
+        manager: m2,
+        store,
+        registry: reg2,
+        userId: () => USER,
+        reservedOutputTokens: 2048,
+        logger,
+      },
+    });
+
+    // The conversation is intact with its historical attribution.
+    const convo = await request(emptiedApp).get(`/api/conversations/${id}`);
+    expect(convo.status).toBe(200);
+    expect(convo.body.messages[1]).toMatchObject({
+      provider: 'mock',
+      model: 'mock-model-a',
+      content: 'Hello world',
+    });
+    // New generations can no longer select the removed provider.
+    const refused = await request(emptiedApp)
+      .post('/api/generations')
+      .send({ conversationId: id, providerId: 'mock', model: 'mock-model-a', content: 'x' });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error.code).toBe('PROVIDER_NOT_FOUND');
+    const models = await request(emptiedApp).get('/api/models');
+    expect(models.body.groups).toEqual([]);
   });
 });

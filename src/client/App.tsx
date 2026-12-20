@@ -3,6 +3,7 @@ import type {
   ConversationMessageDTO,
   ConversationSummaryDTO,
   GenerationState,
+  ModelGroupDTO,
 } from '@shared/types.js';
 import { api, ApiError, fetchSession } from './api.js';
 import type { SessionUser } from './Auth.js';
@@ -14,6 +15,11 @@ interface LiveGeneration {
   content: string;
   reasoning: string;
   error?: string;
+}
+
+interface ModelSelection {
+  providerId: string;
+  model: string;
 }
 
 function isTerminal(state: GenerationState): boolean {
@@ -28,8 +34,8 @@ type AuthState =
 export function App() {
   const [auth, setAuth] = useState<AuthState>({ kind: 'unknown' });
   const [showChangePassword, setShowChangePassword] = useState(false);
-  const [models, setModels] = useState<string[]>([]);
-  const [model, setModel] = useState('');
+  const [groups, setGroups] = useState<ModelGroupDTO[]>([]);
+  const [selection, setSelection] = useState<ModelSelection | null>(null);
   const [conversations, setConversations] = useState<ConversationSummaryDTO[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ConversationMessageDTO[]>([]);
@@ -57,10 +63,24 @@ export function App() {
 
   useEffect(() => {
     if (auth.kind !== 'authenticated') return;
-    api<{ models: string[] }>('/api/models')
+    api<{ groups: ModelGroupDTO[] }>('/api/models')
       .then((b) => {
-        setModels(b.models);
-        setModel((m) => m || b.models[0] || '');
+        setGroups(b.groups);
+        setSelection((prev) => {
+          if (
+            prev &&
+            b.groups.some((g) => g.providerId === prev.providerId && g.models.includes(prev.model))
+          ) {
+            return prev;
+          }
+          // Keep the conversation provider/model independent: default to the
+          // first model of the first available provider.
+          const firstAvailable = b.groups.find((g) => g.status === 'available');
+          const firstModel = firstAvailable?.models[0];
+          return firstAvailable && firstModel
+            ? { providerId: firstAvailable.providerId, model: firstModel }
+            : null;
+        });
       })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Request failed'));
     refreshConversations();
@@ -135,7 +155,7 @@ export function App() {
 
   const send = () => {
     const text = input.trim();
-    if (!text || !model || !activeId || live) return;
+    if (!text || !selection || !activeId || live) return;
     setInput('');
     setError('');
     setMessages((ms) => [...ms, { id: `tmp-${Date.now()}`, role: 'user', content: text }]);
@@ -143,7 +163,12 @@ export function App() {
     wrap(
       api<{ generationId: string; assistantMessageId: string }>('/api/generations', {
         method: 'POST',
-        body: JSON.stringify({ conversationId: activeId, model, content: text }),
+        body: JSON.stringify({
+          conversationId: activeId,
+          providerId: selection.providerId,
+          model: selection.model,
+          content: text,
+        }),
       }),
     )
       .then(({ generationId }) => {
@@ -310,15 +335,28 @@ export function App() {
         </div>
         <div className="composer">
           <select
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            aria-label="Model"
-            disabled={models.length === 0}
+            value={selection ? `${selection.providerId}::${selection.model}` : ''}
+            onChange={(e) => {
+              const value = e.target.value;
+              const sep = value.indexOf('::');
+              if (sep < 0) return;
+              setSelection({ providerId: value.slice(0, sep), model: value.slice(sep + 2) });
+            }}
+            aria-label="Provider and model"
+            disabled={groups.every((g) => g.models.length === 0)}
           >
-            {models.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
+            {groups.map((g) => (
+              <optgroup
+                key={g.providerId}
+                label={`${g.name}${g.status === 'unavailable' ? ' (unavailable)' : ''}${g.stale ? ' (stale)' : ''}`}
+                disabled={g.models.length === 0}
+              >
+                {g.models.map((m) => (
+                  <option key={`${g.providerId}::${m}`} value={`${g.providerId}::${m}`}>
+                    {m}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
           <textarea
@@ -341,7 +379,7 @@ export function App() {
           ) : (
             <button
               onClick={send}
-              disabled={!input.trim() || !model || !activeId}
+              disabled={!input.trim() || !selection || !activeId}
               aria-label="Send message"
             >
               Send

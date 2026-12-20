@@ -21,6 +21,8 @@ export const ErrorCode = {
   CONFLICT: 'CONFLICT',
   REGISTRATION_CLOSED: 'REGISTRATION_CLOSED',
   RATE_LIMITED: 'RATE_LIMITED',
+  PROVIDER_NOT_FOUND: 'PROVIDER_NOT_FOUND',
+  ENDPOINT_NOT_ALLOWED: 'ENDPOINT_NOT_ALLOWED',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

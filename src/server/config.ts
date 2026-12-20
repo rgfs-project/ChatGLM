@@ -27,6 +27,13 @@ const ConfigSchema = z.object({
   REGISTRATION_MODE: z.enum(['closed', 'open']).default('closed'),
   SESSION_ABSOLUTE_TTL: z.coerce.number().int().min(60000).default(604800000),
   SESSION_IDLE_TTL: z.coerce.number().int().min(60000).default(86400000),
+  // Phase 5: multi-provider model discovery + SSRF policy
+  MODEL_CACHE_TTL_MS: z.coerce.number().int().min(1000).default(300000),
+  ALLOW_PRIVATE_PROVIDER_HOSTS: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  PROVIDER_HOST_ALLOWLIST: z.string().optional(),
 });
 
 export type Config = z.infer<typeof ConfigSchema> & {

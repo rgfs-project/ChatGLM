@@ -12,7 +12,6 @@ export interface GenerationEvent {
 }
 
 export interface GenerationManagerOptions {
-  provider: ChatProvider;
   timeoutMs: number;
   retentionMs: number;
   maxGenerations: number;
@@ -36,6 +35,8 @@ export interface StartOptions {
   assistantMessageId?: string;
   userMessageId?: string;
   model: string;
+  /** Provider instance resolved per generation (Phase 5 registry). */
+  provider: ChatProvider;
   messages: ProviderChatMessage[];
   /** Exactly-once canonical persistence hook (INV-07). */
   onTerminal?: (result: TerminalResult) => Promise<void>;
@@ -48,6 +49,7 @@ interface GenerationRecord {
   userMessageId?: string;
   conversationId?: string;
   model: string;
+  provider: ChatProvider;
   state: GenerationState;
   content: string;
   reasoning: string;
@@ -93,19 +95,11 @@ export class GenerationManager {
     }
   }
 
-  /** Validates the model against the provider's discovered list. */
-  async validateModel(model: string): Promise<void> {
-    let models: string[];
-    try {
-      models = await this.opts.provider.listModels();
-    } catch (err) {
-      if (err instanceof ProviderFailure) throw this.toProviderError(err);
-      throw err;
-    }
-    if (!models.includes(model)) {
-      throw new AppError(ErrorCode.MODEL_NOT_FOUND, 'Unknown model');
-    }
-  }
+  /**
+   * Model validation moved to the provider registry (Phase 5, INV-18): the
+   * (providerId, modelId) pair is checked against the server-side cache
+   * before a generation starts.
+   */
 
   /** True while a non-terminal generation exists for the conversation. */
   hasActiveGeneration(conversationId: string): boolean {
@@ -113,12 +107,6 @@ export class GenerationManager {
     if (!id) return false;
     const gen = this.generations.get(id);
     return gen !== undefined && !isTerminal(gen.state);
-  }
-
-  /** Phase 2-style entry point: validate, then start. */
-  async create(opts: StartOptions): Promise<{ id: string; assistantMessageId: string }> {
-    await this.validateModel(opts.model);
-    return this.start(opts);
   }
 
   /**
@@ -139,6 +127,7 @@ export class GenerationManager {
       userMessageId: opts.userMessageId,
       conversationId: opts.conversationId,
       model: opts.model,
+      provider: opts.provider,
       state: 'pending',
       content: '',
       reasoning: '',
@@ -164,7 +153,6 @@ export class GenerationManager {
     void this.run(gen, opts.messages);
     return { id: gen.id, assistantMessageId: gen.assistantMessageId };
   }
-
   snapshot(id: string): GenerationSnapshotDTO | null {
     const gen = this.generations.get(id);
     if (!gen) return null;
@@ -283,7 +271,7 @@ export class GenerationManager {
     try {
       // pending → streaming (guarded; a cancel before start wins).
       if (this.transitionStreaming(gen)) {
-        await this.opts.provider.streamChat({
+        await gen.provider.streamChat({
           model: gen.model,
           messages,
           signal: gen.abort.signal,
@@ -312,6 +300,10 @@ export class GenerationManager {
         this.finish(gen, 'timed_out');
       } else if (err instanceof ProviderFailure) {
         this.finish(gen, 'failed', this.safeProviderMessage(err));
+      } else if (err instanceof AppError) {
+        // Our own safe messages (e.g. SSRF ENDPOINT_NOT_ALLOWED at request
+        // time); no internals are exposed.
+        this.finish(gen, 'failed', err.message);
       } else {
         this.finish(gen, 'failed', 'Generation failed');
       }
@@ -389,15 +381,5 @@ export class GenerationManager {
     if (err.kind === 'unavailable') return 'Provider endpoint unreachable';
     if (err.kind === 'timeout') return 'Provider request timed out';
     return 'Provider error';
-  }
-
-  private toProviderError(err: ProviderFailure): AppError {
-    if (err.kind === 'unavailable') {
-      return new AppError(ErrorCode.PROVIDER_UNAVAILABLE, 'Provider endpoint unreachable');
-    }
-    if (err.kind === 'timeout') {
-      return new AppError(ErrorCode.PROVIDER_TIMEOUT, 'Provider request timed out');
-    }
-    return new AppError(ErrorCode.PROVIDER_ERROR, 'Provider error');
   }
 }

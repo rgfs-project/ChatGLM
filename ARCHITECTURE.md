@@ -6,8 +6,8 @@
 
 ## Status
 
-**Current phase**: Phase 4 — Auth and Multiuser (complete)
-**Next phase**: Phase 5 — Providers and Models
+**Current phase**: Phase 5 — Providers and Models (complete)
+**Next phase**: Phase 6 — Production Streaming
 
 ## System Overview
 
@@ -162,7 +162,51 @@ other sessions).
 
 ## Provider Architecture
 
-**Status**: N/A until Phase 2 (single provider), Phase 5 (multi-provider).
+**Status**: Phase 5.
+
+- **Registry** — `src/server/providers/registry.ts`. `_system/providers.json`
+  is canonical and authoritative: `{ providers: [{ id, name,
+  kind: "openai-compatible", baseUrl, apiKey?, timeoutMs?, capabilities?,
+  contextTokens? }] }`. A missing file bootstraps one `local` provider from
+  `LLAMA_BASE_URL`/`LLAMA_API_KEY` (Phase 2–4 behavior preserved) and is then
+  written; an unparseable file or invalid entry is logged and skipped, never
+  fatal. Editing is by hand until the admin UI (Phase 9).
+- **Model discovery** — per-provider cache with `MODEL_CACHE_TTL_MS`,
+  stale-while-revalidate, and single-flight refreshes. A failed refresh keeps
+  the last good list marked `stale`; only a successful response replaces it.
+  A provider that never succeeded lists as `unavailable` with an empty model
+  list. Discovery never blocks startup or fails a request.
+- **Pair validation (INV-18)** — the model key is `(providerId, modelId)`,
+  ids are opaque. Every generation validates the pair against the server-side
+  cache, refreshing once on a miss; the browser's pair is untrusted. Unknown
+  provider → `400 PROVIDER_NOT_FOUND`; model unknown to that provider →
+  `400 MODEL_NOT_FOUND`; never-succeeded provider → `502
+  PROVIDER_UNAVAILABLE`.
+- **SSRF (INV-19)** — `src/server/providers/ssrf.ts`. Scheme allowlist
+  (http/https), no URL credentials, no fragments, optional
+  `PROVIDER_HOST_ALLOWLIST`, `ALLOW_PRIVATE_PROVIDER_HOSTS` (default true:
+  local llama.cpp is the primary use case). Link-local (169.254.0.0/16,
+  fe80::/10), CGNAT (100.64.0.0/10, incl. Alibaba metadata), GCP IPv6
+  metadata (fd00:ec2::254), `0.0.0.0`, and the metadata hostnames are ALWAYS
+  blocked. DNS is resolved and every resolved address is checked at request
+  time, and the connection is pinned to a checked address (defeats DNS
+  rebinding). Redirects are never followed (3xx is a provider error). The
+  same validation runs at config load and will run on every admin edit
+  (Phase 9).
+- **Capabilities** — from config only: discovery-based capability detection
+  is UNVERIFIED upstream (docs/provider-notes.md), so `capabilities` in
+  `providers.json` is the recorded source.
+- **Context budget** — per provider `contextTokens` when configured, else
+  `DEFAULT_CONTEXT_TOKENS`.
+- **Routes** — `GET /api/providers` (id, name, kind, status, capabilities,
+  contextTokens — never `apiKey`, never `baseUrl`); `GET /api/models`
+  (groups by provider with `status`/`stale`/models). Both behind
+  authentication.
+- **Conversations stay provider-independent** — removing a provider from
+  config never touches conversation files; old assistant blocks keep their
+  `provider`/`model` attributes; new generations simply cannot select the
+  removed provider. Switching provider/model mid-conversation is supported
+  (each generation records its own pair).
 
 ## Security
 
@@ -195,8 +239,8 @@ name the invariant id in their title.
 | INV-15 | Cross-user access → 404 | 4 | `auth/middleware.ts` + userId at the service boundary; `generations/manager.ts` snapshotFor/attachFor/cancelFor | `src/server/auth.test.ts` |
 | INV-16 | CSRF token on state-changing routes | 4 | `auth/middleware.ts` requireCsrf (global on mutations) + requireSameOrigin (login/register) | `src/server/auth.test.ts` |
 | INV-17 | Privilege reduction revokes sessions | 4 | `auth/routes.ts` password change → `sessions.revokeAllForUser`; middleware reloads the user record per request | `src/server/auth.test.ts` |
-| INV-18 | Only validated (providerId, modelId) sent to provider | 5 | Pending | Pending |
-| INV-19 | SSRF validation on every provider request | 5 | Pending | Pending |
+| INV-18 | Only validated (providerId, modelId) sent to provider | 5 | `providers/registry.ts` validatePair (cache-checked, one refresh on miss) in `generations/routes.ts` | `src/server/providers.test.ts`, `src/server/integration.test.ts` |
+| INV-19 | SSRF validation on every provider request | 5 | `providers/ssrf.ts` (config load + request-time DNS resolve, per-address checks, pinned connection, no redirects) | `src/server/providers.test.ts` |
 | INV-20 | SSE replay never silently skips; resync on gap | 6 | Pending | Pending |
 | INV-21 | Restart finalizes non-terminal generations | 6 | Pending | Pending |
 | INV-22 | Rendered Markdown never executes script/HTML | 7 | Pending | Pending |
@@ -216,4 +260,4 @@ name the invariant id in their title.
 Phase reports are delivered at the end of each phase per contracts §10 and
 stored in the git history (commit messages and tags).
 
-**Status**: Phases 1–4 complete.
+**Status**: Phases 1–5 complete.

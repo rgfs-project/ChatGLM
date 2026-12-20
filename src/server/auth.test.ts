@@ -8,7 +8,8 @@ import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createLogger } from './logger.js';
 import { startMockProvider, type MockProvider } from './providers/mock.js';
-import { LlamaCppProvider } from './providers/llamacpp.js';
+import type { ProviderRegistry } from './providers/registry.js';
+import { testRegistry, mockProviderConfig } from './testsupport.js';
 import { GenerationManager } from './generations/manager.js';
 import { ConversationStore } from './storage/conversations.js';
 import { UserStore, type UserRecord } from './auth/users.js';
@@ -25,6 +26,7 @@ let store: ConversationStore;
 let users: UserStore;
 let sessions: SessionStore;
 let manager: GenerationManager;
+let registry: ProviderRegistry;
 let app: Express;
 const config: Config = loadConfig({
   NODE_ENV: 'test',
@@ -81,7 +83,7 @@ function makeApp(registrationMode: 'open' | 'closed' = 'closed'): Express {
   return createApp({
     config: cfg,
     logger,
-    provider: new LlamaCppProvider({ baseUrl: mock.baseUrl, timeoutMs: 2000 }),
+    registry,
     store,
     auth: { users, sessions, ...LIMITERS },
     generations: {
@@ -90,9 +92,8 @@ function makeApp(registrationMode: 'open' | 'closed' = 'closed'): Express {
       userId: () => {
         throw new Error('overridden by auth wiring');
       },
-      contextTokens: 4096,
+      registry,
       reservedOutputTokens: 2048,
-      providerId: () => 'local',
       logger,
     },
   });
@@ -107,8 +108,8 @@ beforeEach(async () => {
     absoluteTtlMs: config.SESSION_ABSOLUTE_TTL,
     idleTtlMs: config.SESSION_IDLE_TTL,
   });
+  registry = await testRegistry(root, config, logger, [mockProviderConfig('mock', mock.baseUrl)]);
   manager = new GenerationManager({
-    provider: new LlamaCppProvider({ baseUrl: mock.baseUrl, timeoutMs: 2000 }),
     timeoutMs: 2000,
     retentionMs: 60_000,
     maxGenerations: 100,
@@ -217,7 +218,7 @@ describe('accounts and sessions', () => {
     const appShort = createApp({
       config,
       logger,
-      provider: new LlamaCppProvider({ baseUrl: mock.baseUrl, timeoutMs: 1000 }),
+      registry,
       store,
       auth: { users, sessions: shortSessions, ...LIMITERS },
       generations: {
@@ -226,9 +227,8 @@ describe('accounts and sessions', () => {
         userId: () => {
           throw new Error('overridden');
         },
-        contextTokens: 4096,
+        registry,
         reservedOutputTokens: 2048,
-        providerId: () => 'local',
         logger,
       },
     });
@@ -253,7 +253,7 @@ describe('accounts and sessions', () => {
     const appIdle = createApp({
       config,
       logger,
-      provider: new LlamaCppProvider({ baseUrl: mock.baseUrl, timeoutMs: 1000 }),
+      registry,
       store,
       auth: { users, sessions: shortSessions, ...LIMITERS },
       generations: {
@@ -262,9 +262,8 @@ describe('accounts and sessions', () => {
         userId: () => {
           throw new Error('overridden');
         },
-        contextTokens: 4096,
+        registry,
         reservedOutputTokens: 2048,
-        providerId: () => 'local',
         logger,
       },
     });
@@ -333,7 +332,7 @@ describe('accounts and sessions', () => {
     const openApp = createApp({
       config: { ...config, REGISTRATION_MODE: 'open' },
       logger,
-      provider: new LlamaCppProvider({ baseUrl: mock.baseUrl, timeoutMs: 1000 }),
+      registry,
       store,
       auth: {
         users,
@@ -348,9 +347,8 @@ describe('accounts and sessions', () => {
         userId: () => {
           throw new Error('overridden');
         },
-        contextTokens: 4096,
+        registry,
         reservedOutputTokens: 2048,
-        providerId: () => 'local',
         logger,
       },
     });
@@ -425,9 +423,12 @@ describe('INV-16: CSRF', () => {
     expect(ok.status).toBe(201);
 
     // Generations start also requires CSRF.
-    const genNoCsrf = await agent
-      .post('/api/generations')
-      .send({ conversationId: ok.body.id, model: 'mock-model-a', content: 'hi' });
+    const genNoCsrf = await agent.post('/api/generations').send({
+      conversationId: ok.body.id,
+      providerId: 'mock',
+      model: 'mock-model-a',
+      content: 'hi',
+    });
     expect(genNoCsrf.status).toBe(403);
   });
 
@@ -461,6 +462,7 @@ describe('INV-15: cross-user isolation', () => {
   it('every protected route returns 401 when unauthenticated', async () => {
     const routes: Array<[string, string]> = [
       ['GET', '/api/models'],
+      ['GET', '/api/providers'],
       ['GET', '/api/conversations'],
       ['POST', '/api/conversations'],
       ['GET', '/api/conversations/11111111-1111-1111-1111-111111111111'],
@@ -513,10 +515,12 @@ describe('INV-15: cross-user isolation', () => {
     const { agent: agentB, csrfToken: csrfB } = await login(b.username, b.password);
 
     const convo = await agentA.post('/api/conversations').set('X-CSRF-Token', csrfA).send({});
-    const start = await agentA
-      .post('/api/generations')
-      .set('X-CSRF-Token', csrfA)
-      .send({ conversationId: convo.body.id, model: 'mock-model-a', content: 'hi' });
+    const start = await agentA.post('/api/generations').set('X-CSRF-Token', csrfA).send({
+      conversationId: convo.body.id,
+      providerId: 'mock',
+      model: 'mock-model-a',
+      content: 'hi',
+    });
     expect(start.status).toBe(202);
     const genId = start.body.generationId as string;
 

@@ -60,7 +60,18 @@ describe('App auth gate', () => {
     mockFetch(async (input) => {
       const url = String(input);
       if (url === '/api/auth/session') return json(AUTHED_SESSION);
-      if (url === '/api/models') return json({ models: ['m1'] });
+      if (url === '/api/models')
+        return json({
+          groups: [
+            {
+              providerId: 'p1',
+              name: 'Provider one',
+              status: 'available',
+              stale: false,
+              models: ['m1'],
+            },
+          ],
+        });
       if (url === '/api/conversations') return json({ conversations: [] });
       throw new Error(`unexpected fetch: ${url}`);
     });

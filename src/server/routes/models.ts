@@ -1,35 +1,21 @@
 import { Router } from 'express';
 import type { ModelListDTO } from '@shared/types.js';
-import { ErrorCode } from '@shared/errors.js';
-import { AppError } from '../errors.js';
-import type { ChatProvider } from '../providers/types.js';
-import { ProviderFailure } from '../providers/types.js';
+import type { ProviderRegistry } from '../providers/registry.js';
 
-export function modelsRouter(provider: ChatProvider | null): Router {
+/**
+ * GET /api/models — models grouped by provider with stale flags. Discovery
+ * failures never fail the request: an unavailable provider lists no models.
+ */
+export function modelsRouter(registry: ProviderRegistry): Router {
   const router = Router();
-  router.get('/', (_req, res, next) => {
-    if (!provider) {
-      const body: ModelListDTO = { models: [] };
+  router.get('/', async (_req, res, next) => {
+    try {
+      const groups = await registry.modelGroups();
+      const body: ModelListDTO = { groups };
       res.json(body);
-      return;
+    } catch (err) {
+      next(err);
     }
-    provider
-      .listModels()
-      .then((models) => {
-        const body: ModelListDTO = { models };
-        res.json(body);
-      })
-      .catch((err: unknown) => {
-        if (err instanceof ProviderFailure && err.kind === 'unavailable') {
-          next(new AppError(ErrorCode.PROVIDER_UNAVAILABLE, 'Provider endpoint unreachable'));
-          return;
-        }
-        if (err instanceof ProviderFailure) {
-          next(new AppError(ErrorCode.PROVIDER_ERROR, 'Provider error'));
-          return;
-        }
-        next(err);
-      });
   });
   return router;
 }

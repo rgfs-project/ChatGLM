@@ -36,3 +36,12 @@ UNVERIFIED: LLAMA_BASE_URL not set.
 - Errors are normalized without upstream bodies (INV-04).
 - Context length: /props → default_generation_settings.n_ctx when present;
   otherwise DEFAULT_CONTEXT_TOKENS. Tokenize endpoint /tokenize when present.
+
+## Phase 5: discovery capabilities (UNVERIFIED)
+
+Capability detection from `/v1/models` responses is not reliable across
+llama.cpp builds (no standard field carries vision/reasoning flags), so
+`capabilities` in `_system/providers.json` is the only recorded source and
+is passed through verbatim. Model-list shape (`{ data: [{ id }] }`) is
+validated strictly; anything unexpected is a normalized provider error and
+never replaces the last good cache.
