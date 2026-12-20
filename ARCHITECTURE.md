@@ -6,8 +6,8 @@
 
 ## Status
 
-**Current phase**: Phase 1 — Foundation (complete)
-**Next phase**: Phase 2 — llama.cpp and Chat
+**Current phase**: Phase 2 — llama.cpp and Chat (complete)
+**Next phase**: Phase 3 — Persistent Conversations
 
 ## System Overview
 
@@ -66,9 +66,30 @@ it yet.
 
 ## Generation Lifecycle
 
-**Status**: N/A until Phase 2.
+**Status**: Phase 2 (in-memory). Phase 6 adds checkpoints, replay, and restart policy.
 
-States: `pending → streaming → (completed | cancelled | failed | timed_out | interrupted)`
+States: `pending → streaming → (completed | cancelled | failed | timed_out)`
+
+- `src/server/generations/manager.ts` — `GenerationManager`. The guarded
+  `finish()` is the only path to a terminal state; late provider chunks after
+  a terminal state are dropped (INV-05).
+- Creation validates the model against the provider's discovered list
+  (`MODEL_NOT_FOUND`); failures before the 202 are normalized
+  (`PROVIDER_UNAVAILABLE` / `PROVIDER_ERROR` / `PROVIDER_TIMEOUT`).
+- Observers attach to a generation; an SSE disconnect only unsubscribes (INV-06).
+  A reconnect receives the current snapshot, then live events.
+- Bounded cleanup: terminal generations evicted after `GENERATION_RETENTION_MS`;
+  at most `MAX_GENERATIONS` retained (oldest terminal evicted first).
+- Provider: `src/server/providers/llamacpp.ts` — OpenAI-compatible endpoints
+  `/v1/models` and `/v1/chat/completions` (SSE). Credentials and upstream
+  bodies never leave the server (INV-04).
+
+### SSE conventions (contracts §5)
+
+`text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`,
+never compressed, `: ping` heartbeat every 15 s, per-generation monotonic
+event ids. Events: `snapshot`, `delta` (`content`/`reasoning` separate),
+`done` (`state`, `error?`).
 
 ## Authentication & Authorization
 
@@ -93,9 +114,9 @@ name the invariant id in their title.
 | INV-01 | Canonical error contract; unhandled → INTERNAL | 1 | `src/server/app.ts` error middleware | `src/server/app.test.ts` |
 | INV-02 | Request schema validation; unknown fields rejected | 1 | `src/server/validation.ts` | `src/server/app.test.ts` |
 | INV-03 | Explicit DTOs; no secrets in responses | 1 | `src/server/routes/health.ts` (explicit DTO) | `src/server/app.test.ts` |
-| INV-04 | Provider credentials never reach browser | 2 | Pending | Pending |
-| INV-05 | Generation reaches exactly one terminal state | 2 | Pending | Pending |
-| INV-06 | SSE disconnect never cancels generation | 2 | Pending | Pending |
+| INV-04 | Provider credentials never reach browser | 2 | `src/server/providers/llamacpp.ts` (normalized errors, no upstream bodies) | `src/server/generations.test.ts` |
+| INV-05 | Generation reaches exactly one terminal state | 2 | `src/server/generations/manager.ts` guarded `finish()` | `src/server/generations.test.ts` |
+| INV-06 | SSE disconnect never cancels generation | 2 | `src/server/generations/routes.ts` (disconnect unsubscribes only) | `src/server/generations.test.ts` |
 | INV-07 | Assistant message written exactly once | 3 | Pending | Pending |
 | INV-08 | User message durable before 202 | 3 | Pending | Pending |
 | INV-09 | formatVersion: 1 round-trips exactly | 3 | Pending | Pending |

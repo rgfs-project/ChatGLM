@@ -10,41 +10,42 @@ afterEach(() => {
 
 const originalFetch = globalThis.fetch;
 
-function mockFetchOnce(handler: () => Promise<Response>) {
-  globalThis.fetch = (async () => handler()) as typeof fetch;
+function mockFetch(handler: (input: RequestInfo | URL) => Promise<Response>) {
+  globalThis.fetch = ((input: RequestInfo | URL) => handler(input)) as typeof fetch;
 }
 
-describe('App (Phase 1 health page)', () => {
-  it('shows loading, then the health result', async () => {
-    mockFetchOnce(
-      async () =>
-        new Response(JSON.stringify({ status: 'ok', version: '0.1.0' }), {
+describe('App (Phase 2 chat page)', () => {
+  it('loads models into the selector', async () => {
+    mockFetch(async (input) => {
+      if (String(input) === '/api/models') {
+        return new Response(JSON.stringify({ models: ['model-a', 'model-b'] }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
-        }),
-    );
+        });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
     render(<App />);
-    expect(screen.getByText(/checking server/i)).toBeTruthy();
     await waitFor(() => {
-      expect(screen.getByText(/server ok/i)).toBeTruthy();
+      expect((screen.getByLabelText('Model') as HTMLSelectElement).value).toBe('model-a');
+    });
+    expect(screen.getByPlaceholderText('Send a message…')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeTruthy();
+  });
+
+  it('shows an error hint when models fail to load', async () => {
+    mockFetch(async () => new Response('nope', { status: 502 }));
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/could not load models/i)).toBeTruthy();
     });
   });
 
-  it('shows an error state when the server is unreachable', async () => {
-    mockFetchOnce(async () => {
-      throw new Error('network down');
-    });
+  it('shows the empty state when no models are configured', async () => {
+    mockFetch(async () => new Response(JSON.stringify({ models: [] }), { status: 200 }));
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toBeTruthy();
-    });
-  });
-
-  it('shows an error state on a non-200 response', async () => {
-    mockFetchOnce(async () => new Response('nope', { status: 503 }));
-    render(<App />);
-    await waitFor(() => {
-      expect(screen.getByRole('alert')).toBeTruthy();
+      expect(screen.getByText(/no models configured/i)).toBeTruthy();
     });
   });
 });

@@ -6,6 +6,11 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   [ErrorCode.NOT_FOUND]: 404,
   [ErrorCode.PAYLOAD_TOO_LARGE]: 413,
   [ErrorCode.INTERNAL]: 500,
+  [ErrorCode.PROVIDER_UNAVAILABLE]: 502,
+  [ErrorCode.PROVIDER_ERROR]: 502,
+  [ErrorCode.PROVIDER_TIMEOUT]: 504,
+  [ErrorCode.MODEL_NOT_FOUND]: 400,
+  [ErrorCode.GENERATION_NOT_FOUND]: 404,
 };
 
 /**

@@ -23,6 +23,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "probe:provider": "tsx scripts/probe-provider.ts",
     "verify": "tsx scripts/verify.ts"
   },
   "dependencies": {

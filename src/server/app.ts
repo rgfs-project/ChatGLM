@@ -5,11 +5,17 @@ import type { Config } from './config.js';
 import { AppError } from './errors.js';
 import type { Logger } from './logger.js';
 import { healthRouter } from './routes/health.js';
+import { modelsRouter } from './routes/models.js';
+import type { ChatProvider } from './providers/types.js';
+import { generationsRouter } from './generations/routes.js';
+import type { GenerationManager } from './generations/manager.js';
 
 export interface CreateAppOptions {
   config: Config;
   logger?: Logger;
   jsonLimit?: string;
+  provider?: ChatProvider | null;
+  generations?: GenerationManager | null;
 }
 
 /**
@@ -22,13 +28,17 @@ function errorBody(code: ErrorCode, message: string, details?: Record<string, un
 }
 
 export function createApp(options: CreateAppOptions) {
-  const { config, logger } = options;
+  const { config, logger, provider, generations } = options;
   const app = express();
 
   app.disable('x-powered-by');
   app.use(express.json({ limit: options.jsonLimit ?? '1mb' }) as RequestHandler);
 
   app.use('/api', healthRouter(config));
+  app.use('/api/models', modelsRouter(provider ?? null));
+  if (generations) {
+    app.use('/api/generations', generationsRouter(generations));
+  }
 
   // Unknown route → canonical 404 (never a stack-bearing Express default).
   app.use((_req: Request, res: Response) => {

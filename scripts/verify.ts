@@ -8,7 +8,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type Server as NetServer } from 'node:net';
-import { get as httpGet, type IncomingMessage } from 'node:http';
+import { get as httpGet, request as httpRequest, type IncomingMessage } from 'node:http';
+import { startMockProvider, type MockProvider } from '../src/server/providers/mock.ts';
 
 interface Step {
   name: string;
@@ -45,6 +46,59 @@ function getJson(port: number, path: string): Promise<{ status: number; body: un
         resolve({ status: res.statusCode ?? 0, body });
       });
     });
+    req.on('error', reject);
+  });
+}
+
+function postJson(
+  port: number,
+  path: string,
+  payload: unknown,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify(payload);
+    const r = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        path,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(data),
+        },
+      },
+      (res: IncomingMessage) => {
+        let body = '';
+        res.on('data', (c) => (body += c));
+        res.on('end', () => {
+          let parsed: Record<string, unknown> = {};
+          try {
+            parsed = JSON.parse(body) as Record<string, unknown>;
+          } catch {
+            parsed = {};
+          }
+          resolve({ status: res.statusCode ?? 0, body: parsed });
+        });
+      },
+    );
+    r.on('error', reject);
+    r.write(data);
+    r.end();
+  });
+}
+
+function readSse(port: number, generationId: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const req = httpGet(
+      `http://127.0.0.1:${port}/api/generations/${generationId}/stream`,
+      (res: IncomingMessage) => {
+        let data = '';
+        res.on('data', (c) => (data += c));
+        res.on('end', () => resolve(data));
+        res.on('error', reject);
+      },
+    );
     req.on('error', reject);
   });
 }
@@ -92,10 +146,22 @@ async function main(): Promise<number> {
   const dataDir = await mkdtemp(join(tmpdir(), 'chatglm-verify-'));
   const port = await freePort();
   let child: ReturnType<typeof spawn> | null = null;
+  const mockRef: { current: MockProvider | null } = { current: null };
+
+  await step('start mock provider', async () => {
+    mockRef.current = await startMockProvider();
+    return mockRef.current.baseUrl;
+  });
 
   await step('start server', () => {
     child = spawn(process.execPath, ['dist/server/index.js'], {
-      env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, NODE_ENV: 'production' },
+      env: {
+        ...process.env,
+        PORT: String(port),
+        DATA_DIR: dataDir,
+        NODE_ENV: 'production',
+        LLAMA_BASE_URL: mockRef.current?.baseUrl ?? '',
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     return waitForHealth(port);
@@ -118,6 +184,41 @@ async function main(): Promise<number> {
     }
   });
 
+  await step('model discovery via provider', async () => {
+    const res = await getJson(port, '/api/models');
+    const body = res.body as { models?: string[] };
+    if (res.status !== 200 || !Array.isArray(body?.models) || body.models.length === 0) {
+      throw new Error(`expected models, got ${JSON.stringify(res.body)}`);
+    }
+    return body.models.join(', ');
+  });
+
+  await step('generation over real HTTP/SSE', async () => {
+    const start = await postJson(port, '/api/generations', {
+      model: 'mock-model-a',
+      messages: [{ role: 'user', content: 'Hello there' }],
+    });
+    if (start.status !== 202 || !start.body?.generationId) {
+      throw new Error(`expected 202 + generationId, got ${start.status}`);
+    }
+    const text = await readSse(port, start.body.generationId as string);
+    const doneBlocks = text.split('\n\n').filter((b) => b.includes('event: done'));
+    if (doneBlocks.length === 0) {
+      throw new Error('no done event in stream');
+    }
+    const doneBlock = doneBlocks[0];
+    if (!doneBlock) throw new Error('no done event in stream');
+    const done = JSON.parse(doneBlock.split('data: ')[1] ?? '{}') as { state?: string };
+    if (done.state !== 'completed') throw new Error(`expected completed, got ${done.state}`);
+    const content = text
+      .split('\n\n')
+      .filter((b) => b.includes('event: delta'))
+      .map((b) => (JSON.parse(b.split('data: ')[1] ?? '{}') as { content?: string }).content ?? '')
+      .join('');
+    if (content !== 'Hello world') throw new Error(`unexpected stream content: ${content}`);
+    return `"${content}" streamed to completion`;
+  });
+
   await step('clean shutdown', () => {
     const c = child;
     if (!c) throw new Error('server never started');
@@ -131,6 +232,7 @@ async function main(): Promise<number> {
     });
   });
 
+  await mockRef.current?.close();
   await rm(dataDir, { recursive: true, force: true });
   const failed = steps.filter((s) => !s.ok);
   process.stdout.write(

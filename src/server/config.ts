@@ -9,6 +9,15 @@ const ConfigSchema = z.object({
   DATA_DIR: z.string().min(1).default('./data'),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+  // Phase 2: LLM provider (llama.cpp, OpenAI-compatible)
+  LLAMA_BASE_URL: z.string().url().optional(),
+  LLAMA_API_KEY: z.string().optional(),
+  PROVIDER_TIMEOUT_MS: z.coerce.number().int().min(1000).default(120000),
+  DEFAULT_CONTEXT_TOKENS: z.coerce.number().int().min(256).default(4096),
+  MAX_OUTPUT_TOKENS: z.coerce.number().int().min(1).default(2048),
+  // Phase 2: in-memory generation lifecycle bounds
+  GENERATION_RETENTION_MS: z.coerce.number().int().min(1000).default(3600000),
+  MAX_GENERATIONS: z.coerce.number().int().min(1).default(200),
 });
 
 export type Config = z.infer<typeof ConfigSchema> & {
