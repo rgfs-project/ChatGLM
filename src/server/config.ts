@@ -48,6 +48,16 @@ const ConfigSchema = z.object({
   WEB_SEARCH_PAGE_CONTENT_MAX: z.coerce.number().int().min(500).max(100000).default(8000),
   WEB_SEARCH_BLOCKED_DOMAINS: z.string().default(''),
   WEB_SEARCH_ALLOWED_DOMAINS: z.string().default(''),
+  // Phase 17: the kiwix offline library (off by default; kiwix-serve is an
+  // external dependency).
+  KIWIX_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  KIWIX_BASE_URL: z.string().url().default('http://localhost:8080'),
+  KIWIX_DEFAULT_ARCHIVES: z.string().default('wikipedia_en_all'),
+  KIWIX_MAX_RESULTS: z.coerce.number().int().min(1).max(20).default(5),
+  KIWIX_PAGE_CONTENT_MAX: z.coerce.number().int().min(500).max(100000).default(8000),
   // Phase 5: multi-provider model discovery + SSRF policy
   MODEL_CACHE_TTL_MS: z.coerce.number().int().min(1000).default(300000),
   ALLOW_PRIVATE_PROVIDER_HOSTS: z

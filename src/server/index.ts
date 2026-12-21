@@ -4,6 +4,13 @@ import { AuditLog } from './admin/audit.js';
 import { loadConfig } from './config.js';
 import type { ProviderToolSpec } from './providers/types.js';
 import { loadWebSearchConfig, webSearch, fetchResultPages } from './search/websearch.js';
+import {
+  loadKiwixConfig,
+  kiwixHealthy,
+  listArchives,
+  kiwixSearch,
+  fetchKiwixArticle,
+} from './search/kiwix.js';
 import { createLogger } from './logger.js';
 import type { Logger } from './logger.js';
 import { ProviderRegistry } from './providers/registry.js';
@@ -73,6 +80,45 @@ const WEB_SEARCH_TOOL: ProviderToolSpec[] = webSearchConfig.enabled
     ]
   : [];
 
+// Phase 17: the search_offline tool (kiwix-serve). Disabled by default; an
+// unreachable kiwix-serve disables the tool rather than erroring.
+const kiwixConfig = loadKiwixConfig(process.env);
+let kiwixArchives: string[] = kiwixConfig.defaultArchives;
+if (process.env.KIWIX_ENABLED === 'true') {
+  const healthy = await kiwixHealthy(kiwixConfig);
+  if (healthy) {
+    try {
+      kiwixArchives = (await listArchives(kiwixConfig))
+        .map((a) => a.id)
+        .filter((id) => kiwixConfig.defaultArchives.some((d) => id.startsWith(d)))
+        .slice(0, 8);
+    } catch {
+      /* the defaults stand */
+    }
+  } else {
+    logger.warn('kiwix_base_url_unreachable', { baseUrl: kiwixConfig.baseUrl });
+  }
+}
+const KIWIX_TOOL: ProviderToolSpec[] =
+  process.env.KIWIX_ENABLED === 'true' && kiwixArchives.length > 0
+    ? [
+        {
+          type: 'function',
+          function: {
+            name: 'search_offline',
+            description:
+              'Search offline knowledge bases (Wikipedia, documentation ZIM archives). ' +
+              'Returns article titles and snippets; the article content is fetched for you.',
+            parameters: {
+              type: 'object',
+              properties: { query: { type: 'string', description: 'The search query' } },
+              required: ['query'],
+            },
+          },
+        },
+      ]
+    : [];
+
 const manager = new GenerationManager({
   timeoutMs: config.PROVIDER_TIMEOUT_MS,
   retentionMs: config.GENERATION_RETENTION_MS,
@@ -81,8 +127,34 @@ const manager = new GenerationManager({
   maxPerUser: config.GENERATION_MAX_PER_USER,
   maxResponseBytes: config.GENERATION_MAX_RESPONSE_BYTES,
   replayEvents: config.SSE_REPLAY_EVENTS,
-  tools: WEB_SEARCH_TOOL,
+  tools: [...WEB_SEARCH_TOOL, ...KIWIX_TOOL],
   executeTool: async (name, argsJson) => {
+    if (name === 'search_offline' && process.env.KIWIX_ENABLED === 'true') {
+      let q = '';
+      try {
+        q = String((JSON.parse(argsJson) as { query?: unknown }).query ?? '');
+      } catch {
+        return null;
+      }
+      if (q.trim() === '') return null;
+      try {
+        const { results } = await kiwixSearch(q, kiwixConfig, kiwixArchives);
+        const lines = results.map((r) => `- [${r.title}](${r.url}) — ${r.snippet}`);
+        const contents = await Promise.all(
+          results.slice(0, 3).map(async (r) => {
+            try {
+              const text = await fetchKiwixArticle(r.url, kiwixConfig);
+              return `Content of ${r.url}:\n${text}`;
+            } catch {
+              return '';
+            }
+          }),
+        );
+        return `${lines.join('\n')}\n\n${contents.filter(Boolean).join('\n\n')}`;
+      } catch {
+        return null;
+      }
+    }
     if (name !== 'web_search' || !webSearchConfig.enabled) return null;
     let query = '';
     try {
