@@ -25,6 +25,8 @@ export class ScrollIntentController {
   pinned = true;
   jumpVisible = false;
   private programmatic = false;
+  /** The last programmatic scroll target (the origin's own event check). */
+  private programmaticTop: number | null = null;
   /** scrollTop as of our last observation (user or own scroll). Content
    *  growth never changes scrollTop — a current scrollTop LOWER than this
    *  means the user moved the view, even if their scroll event was
@@ -42,15 +44,24 @@ export class ScrollIntentController {
    */
   private scrollTo(box: ScrollBox, top: number, behavior?: 'auto' | 'smooth'): void {
     if (typeof box.scrollTo !== 'function') return;
+    this.programmaticTop = top;
     box.scrollTo(behavior ? { top, behavior } : { top });
   }
 
   /** A scroll event arrived. Programmatic origins are ignored exactly once. */
   userScroll(box: ScrollBox): void {
-    this.lastKnownTop = box.scrollTop;
+    const top = box.scrollTop;
+    this.lastKnownTop = top;
     if (this.programmatic) {
+      // Arrived at the programmatic target: the flight's own event.
+      // Anything else (mid-flight drift, a user move) is real intent — a
+      // chunk's auto-follow racing the user's scroll can no longer swallow
+      // the user's event.
+      if (this.programmaticTop !== null && Math.abs(top - this.programmaticTop) <= 1) {
+        this.programmatic = false;
+        return;
+      }
       this.programmatic = false;
-      return;
     }
     this.pinned = computePinned(box);
     if (this.pinned) {
@@ -86,7 +97,9 @@ export class ScrollIntentController {
     this.pinned = true;
     this.setJump(false);
     this.programmatic = true;
-    this.scrollTo(box, box.scrollHeight, 'smooth');
+    // Instant: a one-event programmatic scroll keeps the origin check exact
+    // (and matches the reduced-motion path).
+    this.scrollTo(box, box.scrollHeight);
   }
 
   /** A new conversation was opened: reset to the bottom without intent. */

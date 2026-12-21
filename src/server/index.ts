@@ -2,6 +2,8 @@ import { createApp } from './app.js';
 import { SettingsStore } from './admin/settings.js';
 import { AuditLog } from './admin/audit.js';
 import { loadConfig } from './config.js';
+import type { ProviderToolSpec } from './providers/types.js';
+import { loadWebSearchConfig, webSearch, fetchResultPages } from './search/websearch.js';
 import { createLogger } from './logger.js';
 import type { Logger } from './logger.js';
 import { ProviderRegistry } from './providers/registry.js';
@@ -48,6 +50,29 @@ const sessions = new SessionStore(dataRoot, {
 // LLAMA_BASE_URL when the file doesn't exist yet).
 const registry = new ProviderRegistry({ dataRoot, config, logger });
 
+// Phase 16: the web_search tool (server-side only; the browser never sees
+// a query). Disabled by default; the model receives the spec only when on.
+const webSearchConfig = loadWebSearchConfig(process.env);
+const WEB_SEARCH_TOOL: ProviderToolSpec[] = webSearchConfig.enabled
+  ? [
+      {
+        type: 'function',
+        function: {
+          name: 'web_search',
+          description:
+            'Search the public web. Returns titles, URLs, and snippets for the top results.',
+          parameters: {
+            type: 'object',
+            properties: {
+              query: { type: 'string', description: 'The search query' },
+            },
+            required: ['query'],
+          },
+        },
+      },
+    ]
+  : [];
+
 const manager = new GenerationManager({
   timeoutMs: config.PROVIDER_TIMEOUT_MS,
   retentionMs: config.GENERATION_RETENTION_MS,
@@ -56,6 +81,28 @@ const manager = new GenerationManager({
   maxPerUser: config.GENERATION_MAX_PER_USER,
   maxResponseBytes: config.GENERATION_MAX_RESPONSE_BYTES,
   replayEvents: config.SSE_REPLAY_EVENTS,
+  tools: WEB_SEARCH_TOOL,
+  executeTool: async (name, argsJson) => {
+    if (name !== 'web_search' || !webSearchConfig.enabled) return null;
+    let query = '';
+    try {
+      query = String((JSON.parse(argsJson) as { query?: unknown }).query ?? '');
+    } catch {
+      return null;
+    }
+    if (query.trim() === '') return null;
+    try {
+      const { results } = await webSearch(query, webSearchConfig);
+      const pages = await fetchResultPages(results, webSearchConfig);
+      const lines = results.map(
+        (r) => `- [${r.title}](${r.url})${r.snippet ? ` — ${r.snippet}` : ''}`,
+      );
+      const pageText = pages.map((p) => `Content of ${p.url}:\n${p.text}`).join('\n\n');
+      return `${lines.join('\n')}\n\n${pageText}`;
+    } catch {
+      return null;
+    }
+  },
   checkpoint: {
     intervalMs: config.GENERATION_CHECKPOINT_MS,
     write: (cp) => checkpoints.write(cp),

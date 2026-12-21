@@ -95,6 +95,8 @@ interface LiveGeneration {
   /** The id the server persists this reply under: retires the live block
    * the moment the durable copy is painted, so text is never doubled. */
   assistantMessageId?: string;
+  /** Phase 16: the tool activity (what was searched, what was found). */
+  toolCalls?: Array<{ name: string; summary: string }>;
 }
 
 function isTerminal(state: GenerationState): boolean {
@@ -439,6 +441,18 @@ export function App() {
                 content: prev.content + (d.content ?? ''),
                 reasoning: prev.reasoning + (d.reasoning ?? ''),
               }
+            : prev,
+        );
+      });
+      // Phase 16: the tool activity — what was searched and what was found.
+      es.addEventListener('tool', (e) => {
+        const d = JSON.parse((e as MessageEvent).data) as {
+          name: string;
+          summary: string;
+        };
+        setLive((prev) =>
+          prev && prev.id === generationId
+            ? { ...prev, toolCalls: [...(prev.toolCalls ?? []), d] }
             : prev,
         );
       });
@@ -1128,6 +1142,18 @@ export function App() {
                         )}
                         {live && (
                           <div className="live-block msg">
+                            {live.toolCalls !== undefined && live.toolCalls.length > 0 && (
+                              <p className="live-tools">
+                                {live.toolCalls.map((t, i) => (
+                                  <span key={i} className="tool-note">
+                                    {t.name === 'web_search'
+                                      ? 'Searched the web'
+                                      : `Tool ${t.name}`}
+                                    {t.summary !== '' ? `: ${t.summary}` : ''}
+                                  </span>
+                                ))}
+                              </p>
+                            )}
                             {live.reasoning.length > 0 && (
                               <details
                                 className={`reasoning${isTerminal(live.state) ? '' : ' shimmer'}`}

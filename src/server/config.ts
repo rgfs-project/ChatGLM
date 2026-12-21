@@ -38,6 +38,16 @@ const ConfigSchema = z.object({
   AUTH_PASSWORD_WINDOW_MS: z.coerce.number().int().min(1000).default(3600000),
   SESSION_ABSOLUTE_TTL: z.coerce.number().int().min(60000).default(604800000),
   SESSION_IDLE_TTL: z.coerce.number().int().min(60000).default(86400000),
+  // Phase 16: server-side web search (off by default).
+  WEB_SEARCH_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  WEB_SEARCH_ENGINES: z.string().default('duckduckgo,mojeek'),
+  WEB_SEARCH_MAX_RESULTS: z.coerce.number().int().min(1).max(20).default(5),
+  WEB_SEARCH_PAGE_CONTENT_MAX: z.coerce.number().int().min(500).max(100000).default(8000),
+  WEB_SEARCH_BLOCKED_DOMAINS: z.string().default(''),
+  WEB_SEARCH_ALLOWED_DOMAINS: z.string().default(''),
   // Phase 5: multi-provider model discovery + SSRF policy
   MODEL_CACHE_TTL_MS: z.coerce.number().int().min(1000).default(300000),
   ALLOW_PRIVATE_PROVIDER_HOSTS: z

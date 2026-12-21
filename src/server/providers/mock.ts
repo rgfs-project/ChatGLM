@@ -11,7 +11,13 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 export interface MockProviderOptions {
   models?: string[];
   /** Chunks streamed for a successful completion, in order. */
-  script?: Array<{ content?: string; reasoning?: string; delayMs?: number }>;
+  script?: Array<{
+    content?: string;
+    reasoning?: string;
+    delayMs?: number;
+    /** Phase 16: a tool call step — the mock emits tool_calls + finish. */
+    toolCall?: { id: string; name: string; arguments: string };
+  }>;
   /** Overrides everything: called for /v1/chat/completions. */
   onRequest?: (req: IncomingMessage, res: ServerResponse, body: unknown) => void;
   /** Overrides GET /v1/models (bad shapes, redirects, …). */
@@ -102,6 +108,19 @@ export async function startMockProvider(opts: MockProviderOptions = {}): Promise
           if (!step) {
             res.write(
               `data: ${JSON.stringify({ id: 'chatcmpl-mock', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`,
+            );
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+          if (step.toolCall !== undefined) {
+            emit({
+              tool_calls: [
+                { index: 0, id: step.toolCall.id, type: 'function', function: step.toolCall },
+              ],
+            });
+            res.write(
+              `data: ${JSON.stringify({ id: 'chatcmpl-mock', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`,
             );
             res.write('data: [DONE]\n\n');
             res.end();

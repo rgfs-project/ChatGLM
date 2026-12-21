@@ -59,11 +59,19 @@ export class LlamaCppProvider implements ChatProvider {
   }
 
   async streamChat(opts: StreamChatOptions): Promise<void> {
-    const payload = {
+    const payload: Record<string, unknown> = {
       model: opts.model,
-      messages: opts.messages.map((m) => ({ role: m.role, content: m.content })),
+      messages: opts.messages.map((m) => {
+        if (m.role === 'tool')
+          return { role: m.role, content: m.content, tool_call_id: m.toolCallId };
+        return { role: m.role, content: m.content };
+      }),
       stream: true,
     };
+    if (opts.tools !== undefined && opts.tools.length > 0) {
+      payload.tools = opts.tools;
+      payload.tool_choice = 'auto';
+    }
     const res = await this.request('/v1/chat/completions', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -73,6 +81,7 @@ export class LlamaCppProvider implements ChatProvider {
     // OpenAI-compatible SSE stream: `data: {...}` lines, terminated by `data: [DONE]`.
     const decoder = new TextDecoder();
     let buffer = '';
+    const accumulated: Record<number, { id: string; name: string; arguments: string }> = {};
     for await (const value of res.stream) {
       buffer += decoder.decode(value as Buffer, { stream: true });
       let idx: number;
@@ -84,7 +93,15 @@ export class LlamaCppProvider implements ChatProvider {
         if (data === '[DONE]') return;
         let chunk: {
           choices?: {
-            delta?: { content?: unknown; reasoning_content?: unknown };
+            delta?: {
+              content?: unknown;
+              reasoning_content?: unknown;
+              tool_calls?: {
+                index?: number;
+                id?: unknown;
+                function?: { name?: unknown; arguments?: unknown };
+              }[];
+            };
             finish_reason?: unknown;
           }[];
         } | null = null;
@@ -102,6 +119,28 @@ export class LlamaCppProvider implements ChatProvider {
         }
         if (typeof reasoning === 'string' && reasoning.length > 0) {
           opts.onChunk({ reasoning });
+        }
+        const calls = choice.delta?.tool_calls;
+        if (Array.isArray(calls)) {
+          for (const c of calls) {
+            const slot = typeof c.index === 'number' ? c.index : 0;
+            const acc = (accumulated[slot] ??= {
+              id: '',
+              name: '',
+              arguments: '',
+            });
+            if (typeof c.id === 'string') acc.id += c.id;
+            if (typeof c.function?.name === 'string') acc.name += c.function.name;
+            if (typeof c.function?.arguments === 'string') acc.arguments += c.function.arguments;
+          }
+        }
+        if (choice.finish_reason === 'tool_calls') {
+          for (const acc of Object.values(accumulated)) {
+            if (acc.id !== '' && acc.name !== '') {
+              opts.onChunk({ toolCall: { id: acc.id, name: acc.name, arguments: acc.arguments } });
+            }
+          }
+          return; // this stream round ends; the caller loops with the results
         }
       }
     }

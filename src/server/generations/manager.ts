@@ -2,13 +2,13 @@ import type { GenerationSnapshotDTO, GenerationState, ProviderChatMessage } from
 import { ErrorCode } from '@shared/errors.js';
 import { AppError } from '../errors.js';
 import { uuid } from '../util.js';
-import { ProviderFailure, type ChatProvider } from '../providers/types.js';
+import { ProviderFailure, type ChatProvider, type ProviderToolSpec } from '../providers/types.js';
 import type { GenerationCheckpoint } from './checkpoints.js';
 
 /** SSE event delivered to observers. `seq` is the per-generation monotonic id. */
 export interface GenerationEvent {
   seq: number;
-  event: 'start' | 'delta' | 'done' | 'resync';
+  event: 'start' | 'delta' | 'done' | 'resync' | 'tool';
   data: Record<string, unknown>;
 }
 
@@ -31,6 +31,11 @@ export interface GenerationManagerOptions {
   maxResponseBytes?: number;
   /** Ring buffer bound per generation for Last-Event-ID replay (INV-20). */
   replayEvents?: number;
+  /** Phase 16: the tool specs offered to the model (omit → no tools). */
+  tools?: ProviderToolSpec[];
+  /** Phase 16: the tool executor. Returns the tool's textual result, or
+   *  null when the tool is unavailable (the loop then just re-streams). */
+  executeTool?: (name: string, argsJson: string) => Promise<string | null>;
   /** Phase 6 checkpoint hooks; omit to run without checkpoints. */
   checkpoint?: CheckpointHooks;
   onEvict?: (generationId: string) => void;
@@ -80,6 +85,9 @@ interface GenerationRecord {
   seq: number;
   /** Ring buffer of the last `replayEvents` events (INV-20 replay bound). */
   ring: GenerationEvent[];
+  /** Phase 16: tool activity, surfaced in the transcript and persisted as
+   * the response's Sources footer (never a canonical-format change). */
+  toolCalls: Array<{ name: string; arguments: string; summary: string }>;
   lastCheckpointAt: number;
   abort: AbortController;
   cancelRequested: boolean;
@@ -181,6 +189,7 @@ export class GenerationManager {
       reasoning: '',
       createdAt: Date.now(),
       seq: 0,
+      toolCalls: [],
       ring: [],
       lastCheckpointAt: Date.now(),
       abort: new AbortController(),
@@ -412,38 +421,80 @@ export class GenerationManager {
     try {
       // pending → streaming (guarded; a cancel before start wins).
       if (this.transitionStreaming(gen)) {
-        await gen.provider.streamChat({
-          model: gen.model,
-          messages,
-          signal: gen.abort.signal,
-          onChunk: (chunk) => {
-            // INV-05: late chunks after a terminal state are dropped.
-            if (isTerminal(gen.state)) return;
-            // Phase 12: provider response cap — a runaway provider is
-            // failed (never buffered without bound).
-            const cap = this.opts.maxResponseBytes;
-            if (
-              cap !== undefined &&
-              Buffer.byteLength(gen.content + gen.reasoning, 'utf8') >= cap
-            ) {
-              gen.abort.abort();
-              throw new ProviderFailure('error', 'Provider response exceeded the size cap');
-            }
-            const data: Record<string, unknown> = {};
-            if (chunk.content !== undefined && chunk.content.length > 0) {
-              gen.content += chunk.content;
-              data.content = chunk.content;
-            }
-            if (chunk.reasoning !== undefined && chunk.reasoning.length > 0) {
-              gen.reasoning += chunk.reasoning;
-              data.reasoning = chunk.reasoning;
-            }
-            if (Object.keys(data).length > 0) this.emit(gen, 'delta', data);
-            // Checkpoint cadence: at most one write per interval — never
-            // one write per token (Phase 6).
-            this.maybeCheckpoint(gen);
-          },
-        });
+        // Phase 16: the tool loop. The model may call web_search; the
+        // manager executes it, surfaces the activity, and re-streams.
+        const working = [...messages];
+        for (let round = 0; round < 3; round += 1) {
+          const calls: Array<{ id: string; name: string; arguments: string }> = [];
+          await gen.provider.streamChat({
+            model: gen.model,
+            messages: working,
+            signal: gen.abort.signal,
+            tools: this.opts.tools,
+            onChunk: (chunk) => {
+              if (chunk.toolCall !== undefined) {
+                calls.push(chunk.toolCall);
+                return;
+              }
+              // INV-05: late chunks after a terminal state are dropped.
+              if (isTerminal(gen.state)) return;
+              // Phase 12: provider response cap — a runaway provider is
+              // failed (never buffered without bound).
+              const cap = this.opts.maxResponseBytes;
+              if (
+                cap !== undefined &&
+                Buffer.byteLength(gen.content + gen.reasoning, 'utf8') >= cap
+              ) {
+                gen.abort.abort();
+                throw new ProviderFailure('error', 'Provider response exceeded the size cap');
+              }
+              const data: Record<string, unknown> = {};
+              if (chunk.content !== undefined && chunk.content.length > 0) {
+                gen.content += chunk.content;
+                data.content = chunk.content;
+              }
+              if (chunk.reasoning !== undefined && chunk.reasoning.length > 0) {
+                gen.reasoning += chunk.reasoning;
+                data.reasoning = chunk.reasoning;
+              }
+              if (Object.keys(data).length > 0) this.emit(gen, 'delta', data);
+              // Checkpoint cadence: at most one write per interval — never
+              // one write per token (Phase 6).
+              this.maybeCheckpoint(gen);
+            },
+          });
+          if (calls.length === 0) break; // a plain answer: done streaming
+          for (const call of calls) {
+            const summary = await this.opts.executeTool?.(call.name, call.arguments);
+            const detail = summary ?? `tool ${call.name} unavailable`;
+            gen.toolCalls.push({ name: call.name, arguments: call.arguments, summary: detail });
+            this.emit(gen, 'tool', { name: call.name, arguments: call.arguments, summary: detail });
+            working.push({
+              role: 'assistant',
+              content: '',
+              toolCallId: call.id,
+            });
+            working.push({
+              role: 'tool',
+              content: detail,
+              toolCallId: call.id,
+            });
+          }
+        }
+        // The loop ended with content (or the round budget ran out): a
+        // grounded answer carries the sources footer (the persisted record
+        // of what the model read — no canonical-format change).
+        if (gen.toolCalls.length > 0 && gen.content.length > 0) {
+          const sources = gen.toolCalls
+            .flatMap((t) => t.summary.split('\n'))
+            .filter((l) => l.startsWith('- ['))
+            .join('\n');
+          if (sources !== '') {
+            const footer = `\n\nSources:\n${sources}`;
+            gen.content += footer;
+            this.emit(gen, 'delta', { content: footer });
+          }
+        }
       }
       // Stream ended without error → completed (unless cancelled meanwhile).
       this.finish(gen, 'completed');

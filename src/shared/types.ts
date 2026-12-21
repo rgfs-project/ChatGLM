@@ -13,9 +13,11 @@ export type ProviderContentPart =
   | { type: 'image_url'; image_url: { url: string } };
 
 export interface ProviderChatMessage {
-  role: 'system' | 'user' | 'assistant';
+  role: 'system' | 'user' | 'assistant' | 'tool';
   /** Plain text, or content parts when the message carries images. */
   content: string | ProviderContentPart[];
+  /** tool role: the call this result answers (OpenAI-compatible). */
+  toolCallId?: string;
 }
 
 export type GenerationState =

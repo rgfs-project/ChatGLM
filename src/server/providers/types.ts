@@ -10,6 +10,13 @@ export interface StreamChunk {
   content?: string;
   /** Reasoning text delta, kept separate from content end to end. */
   reasoning?: string;
+  /** A complete tool call (Phase 16): emitted once, after accumulation. */
+  toolCall?: { id: string; name: string; arguments: string };
+}
+
+export interface ProviderToolSpec {
+  type: 'function';
+  function: { name: string; description: string; parameters: Record<string, unknown> };
 }
 
 export interface StreamChatOptions {
@@ -17,6 +24,8 @@ export interface StreamChatOptions {
   messages: ProviderChatMessage[];
   signal: AbortSignal;
   onChunk: (chunk: StreamChunk) => void;
+  /** Phase 16: the tools the model may call; omit → no tools in the payload. */
+  tools?: ProviderToolSpec[];
 }
 
 export interface ChatProvider {
