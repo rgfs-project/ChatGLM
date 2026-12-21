@@ -42,6 +42,7 @@ import { ChangePasswordScreen, LoginScreen } from './Auth.js';
 import { Modal } from './Modal.js';
 import { Markdown } from './Markdown.js';
 import { ModelSelector, type ModelSelection } from './ModelSelector.js';
+import { AttachmentView } from './AttachmentView.js';
 import { ToastRegion, toast } from './toasts.js';
 
 import { focusFirstNav, focusMain, focusTranscript, trapFocus } from './focus.js';
@@ -82,46 +83,6 @@ function formatBytes(n: number): string {
 /** One attachment on a sent message (Phase 11): thumbnail for images,
  *  download chip for text, a placeholder when the blob is gone (a missing
  *  attachment is a state, never an error). */
-function AttachmentView({ attachment }: { attachment: AttachmentDTO }): JSX.Element {
-  if (attachment.missing) {
-    return (
-      <span className="attachment-chip missing" title="This attachment is no longer available">
-        <FileText size={13} aria-hidden="true" />
-        Missing attachment
-      </span>
-    );
-  }
-  if (attachment.kind === 'image') {
-    return (
-      <a
-        className="attachment-thumb-link"
-        href={`/api/attachments/${attachment.id}/content`}
-        target="_blank"
-        rel="noreferrer"
-        title={attachment.filename}
-      >
-        <img
-          className="attachment-thumb"
-          src={`/api/attachments/${attachment.id}/content`}
-          alt={attachment.filename}
-          loading="lazy"
-        />
-      </a>
-    );
-  }
-  return (
-    <a
-      className="attachment-chip"
-      href={`/api/attachments/${attachment.id}/content`}
-      download={attachment.filename}
-      title={`${attachment.filename} (${formatBytes(attachment.size)})`}
-    >
-      <FileText size={13} aria-hidden="true" />
-      <span className="attachment-chip-name">{attachment.filename}</span>
-      <span className="attachment-chip-size">{formatBytes(attachment.size)}</span>
-    </a>
-  );
-}
 
 let optimisticCounter = 0;
 

@@ -1869,3 +1869,63 @@ html[data-keyboard] {
   color: var(--warn, var(--text-2));
   background: var(--surface-2);
 }
+
+/* Phase 15: inline text preview — a collapsible block inside the bubble,
+   the same hairline card language as the composer. */
+.attachment-preview {
+  display: block;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-1);
+  overflow: hidden;
+}
+
+.attachment-preview-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  list-style: none;
+}
+
+.attachment-preview-summary::-webkit-details-marker {
+  display: none;
+}
+
+.attachment-preview-body {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--border);
+  max-height: 320px;
+  overflow: auto;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.attachment-preview-error {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: var(--text-sm);
+}
+
+.attachment-preview-more {
+  width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border: none;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--text-sm);
+  text-align: center;
+}
