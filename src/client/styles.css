@@ -365,6 +365,13 @@ button:disabled {
   color: var(--text-2);
   font-size: var(--text-xs);
   text-transform: uppercase;
+  /* The initials are CSS content (not DOM text): the visible label is then
+     the username alone, and the chip's accessible name contains it
+     (WCAG 2.5.3 Label in Name). */
+}
+
+.avatar::before {
+  content: attr(data-initials);
 }
 
 .user-name {
@@ -775,13 +782,8 @@ code.inline-code {
   align-items: center;
   gap: var(--sp-2);
   background: var(--surface-1);
-  border: none;
-  border-radius: var(--radius-full);
-  padding: var(--sp-2) var(--sp-3);
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.05),
-    0 8px 24px rgb(0 0 0 / 0.08),
-    0 16px 48px rgb(0 0 0 / 0.06);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 
 .composer-input {
@@ -940,6 +942,7 @@ code.inline-code {
 .model-option:hover,
 .model-option.focused {
   background: var(--surface-2);
+  color: var(--text-1);
 }
 
 .model-option[aria-selected='true'] {
@@ -947,7 +950,9 @@ code.inline-code {
 }
 
 [data-theme='dark'] .model-option[aria-selected='true'] {
-  color: var(--accent);
+  /* The dark --accent is the send fill; as text it needs the deeper step
+     (>= 4.5:1 on the focused fill). */
+  color: var(--accent-deep);
 }
 
 .model-option .check {
@@ -975,7 +980,7 @@ code.inline-code {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--z-overlay);
+  z-index: var(--z-modal);
   display: grid;
   place-items: center;
   padding: var(--sp-6);

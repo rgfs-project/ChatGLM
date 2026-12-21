@@ -133,7 +133,7 @@ export function ModelSelector({
         <ChevronDown size={14} aria-hidden="true" />
       </button>
       {open && (
-        <div className="model-select-menu" role="listbox" ref={menuRef}>
+        <div className="model-select-menu" role="listbox" aria-label="Models" ref={menuRef}>
           {groups.map((g) => (
             <div key={g.providerId}>
               <div className="model-group-label">

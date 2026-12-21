@@ -15,31 +15,31 @@
 :root {
   /* Surfaces — every background derives from these three. Reference app:
      canvas 252, cards white, fills/hover 240. */
-  --bg: #fcfcfc; /* app canvas / transcript */
-  --surface-1: #ffffff; /* chrome: sidebar rows, composer card */
-  --surface-2: #f0f0f0; /* fills: hover, code, user bubble */
+  --bg: #faf7f0; /* ChatDS: cream canvas (light) */
+  --surface-1: #fffdf7; /* chrome */
+  --surface-2: #f0ebe1; /* fills */
 
   /* Ink */
-  --text-1: #1d1d1f;
-  --text-2: #67676c; /* ≥ 4.5:1 on surface-2 (chips, code bg) */
+  --text-1: #1b1917;
+  --text-2: #5b564e; /* ≥ 4.5:1 on surface-2 (chips, code bg) */
   /* ≥ 4.5:1 on bg/surface-1/surface-2 — meta text is real text (WCAG AA). */
-  --text-3: #6b6b63;
+  --text-3: #6f6a62;
 
   /* Accent — links, focus rings, primary actions only. Reference blue:
      the solid send circle (44,103,197) and selected chips. */
-  --accent: #2c67c5;
-  --accent-deep: #1e4f9e; /* pressed */
-  --accent-tint: #eaf4fe; /* selected fills */
+  --accent: #0a6fd8;
+  --accent-deep: #005cb8; /* pressed */
+  --accent-tint: #eaf1fb;
   --on-accent: #ffffff; /* ink on accent fills */
 
   /* Danger — destructive actions and failure states only. */
-  --danger: #e00000;
-  --danger-deep: #b00000;
-  --danger-tint: #fbe9e9;
+  --danger: #a52a1d;
+  --danger-deep: #9c2c22;
+  --danger-tint: #f8e9e5;
 
   /* Seams — hairlines: reference divider 233, card border 237. */
-  --border: #e9e9e9;
-  --border-strong: #d6d6d6;
+  --border: #f0ebe1; /* = surface-2: the seam is the state fill */
+  --border-strong: #d9d2c4;
 
   /* Code */
   --code-bg: #f4f4f4;
@@ -51,6 +51,7 @@
   --text-md: 15px;
   --text-lg: 17px;
   --text-xl: 20px;
+  --text-2xl: 28px;
 
   /* Spacing scale. */
   --sp-1: 4px;
@@ -85,23 +86,44 @@
   --header-h: 48px;
   --measure: 72ch;
 
-  /* Elevation by layering, not shadow. */
+  /* Elevation by layering, not shadow (Phase 14 scale). */
+  --z-base: 0;
   --z-dropdown: 100;
-  --z-overlay: 200;
-  --z-toast: 300;
+  --z-sticky: 200;
+  --z-overlay: 300;
+  --z-modal: 400;
+  --z-popover: 500;
+  --z-toast: 600;
+  --z-tooltip: 700;
+}
+
+/*
+ * Breakpoint tokens. Custom properties cannot drive media queries, so the
+ * breakpoints in the client's matchMedia calls are mirrored here for the
+ * documentation (styles.css reads them where a calc() needs the value);
+ * the media queries themselves carry the literals.
+ */
+:root {
+  --bp-sm: 480px;
+  --bp-md: 768px;
+  --bp-lg: 1024px;
+  --bp-xl: 1440px;
 }
 
 /* Dark theme: same structure, graphite ground. */
 [data-theme='dark'] {
-  --bg: #1c1c1e;
-  --surface-1: #242426;
-  --surface-2: #2e2e31;
-  --text-1: #f5f5f7;
-  --text-2: #98989d;
+  --bg: #0f0f0f; /* ChatDS: graphite canvas (dark) */
+  --surface-1: #1b1b1b;
+  --surface-2: #282828;
+  --text-1: #ededed;
+  --text-2: #a8a8a8;
   /* ≥ 4.5:1 on surface-2 (WCAG AA). */
   --text-3: #96968f;
-  --accent-deep: #3d9fff;
-  --accent-tint: #0d2b47;
+  /* Brighter in dark: >= 4.5:1 as text on the graphite ground, and the
+     send/primary fills keep >= 4.5:1 with the dark on-accent ink. */
+  --accent: #0a84ff;
+  --accent-deep: #6ea8ff;
+  --accent-tint: #12293f;
   --on-accent: #0b1620; /* dark ink on the brighter dark-mode accent */
   --danger: #ff453a;
   --danger-deep: #ff6961;

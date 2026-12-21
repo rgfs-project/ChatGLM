@@ -173,6 +173,10 @@ export function App() {
   const [renaming, setRenaming] = useState<ConversationSummaryDTO | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [deleting, setDeleting] = useState<ConversationSummaryDTO | null>(null);
+  // Phase 14: streaming announcements (one polite live region). The state
+  // machine's transitions, not the tokens, drive it.
+  const [genAnnouncement, setGenAnnouncement] = useState('');
+  const prevLiveRef = useRef<LiveGeneration | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   // Phase 10: drawer trigger and the inert-marked background pane.
@@ -769,6 +773,34 @@ export function App() {
     wrap(api<never>(`/api/generations/${live.id}/cancel`, { method: 'POST' })).catch(() => {});
   };
 
+  // Announce the generation's phase: start, and exactly one final outcome.
+  useEffect(() => {
+    const prev = prevLiveRef.current;
+    prevLiveRef.current = live;
+    if (live && !isTerminal(live.state)) {
+      if (!prev || isTerminal(prev.state) || prev.id !== live.id) {
+        setGenAnnouncement('Assistant is responding');
+      }
+      return;
+    }
+    if (live && isTerminal(live.state)) {
+      if (!prev || !isTerminal(prev.state)) {
+        const word =
+          live.state === 'completed'
+            ? 'complete'
+            : live.state === 'cancelled'
+              ? 'cancelled'
+              : 'failed';
+        setGenAnnouncement(`Response ${word}`);
+      }
+      return;
+    }
+    if (!live && prev && !isTerminal(prev.state)) {
+      // The live block was replaced by the persisted message (final render).
+      setGenAnnouncement('Response complete');
+    }
+  }, [live]);
+
   /* ---------- render ---------- */
 
   // While auth is unknown: the neutral frame only (never the sign-in form,
@@ -873,7 +905,7 @@ export function App() {
                         className="convo-open"
                         data-focus-nav={c.id === conversations[0]?.id ? '' : undefined}
                         aria-current={c.id === activeId ? 'true' : undefined}
-                        aria-label={c.malformed ? 'Corrupted conversation' : c.title}
+                        aria-label={c.malformed ? 'Corrupted conversation' : undefined}
                         onPointerEnter={(e) =>
                           scheduleIntentPrefetch(e.currentTarget, `/api/conversations/${c.id}`)
                         }
@@ -950,7 +982,16 @@ export function App() {
                 <>
                   <button
                     className="user-chip"
-                    aria-label={sidebarMode === 'rail' ? 'Show account' : 'Change password'}
+                    // The name carries the chip's full visible text (the
+                    // CSS-generated initials + the username) — WCAG 2.5.3
+                    // Label in Name (axe label-content-name-mismatch).
+                    aria-label={
+                      (sidebarMode === 'rail' ? 'Show account' : 'Change password') +
+                      ' — ' +
+                      auth.user.username.slice(0, 2).toUpperCase() +
+                      ' ' +
+                      auth.user.username
+                    }
                     onClick={() => {
                       if (sidebarMode === 'rail') {
                         setSidebarMode('expanded');
@@ -960,7 +1001,11 @@ export function App() {
                       }
                     }}
                   >
-                    <span className="avatar">{auth.user.username.slice(0, 2)}</span>
+                    <span
+                      className="avatar"
+                      aria-hidden="true"
+                      data-initials={auth.user.username.slice(0, 2)}
+                    />
                     <span className="user-name">{auth.user.username}</span>
                   </button>
                   <button className="icon-btn" aria-label="Log out" onClick={logout}>
@@ -1335,6 +1380,9 @@ export function App() {
         </Modal>
 
         <ToastRegion />
+        <div role="status" aria-live="polite" className="visually-hidden">
+          {genAnnouncement}
+        </div>
       </main>
     </ErrorBoundary>
   );
