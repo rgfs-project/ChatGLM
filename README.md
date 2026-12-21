@@ -92,6 +92,24 @@ are SSRF-validated at config load and at every request; link-local and cloud
 metadata addresses are always blocked (see `ALLOW_PRIVATE_PROVIDER_HOSTS`
 and `PROVIDER_HOST_ALLOWLIST` in `.env.example`).
 
+## Web Search (Phase 16)
+
+Set `WEB_SEARCH_ENABLED=true` to give the LLM a server-side `web_search`
+tool. Engines are tried in order (`WEB_SEARCH_ENGINES`, default
+`duckduckgo,mojeek` — privacy-respecting first); page content is fetched
+capped (`WEB_SEARCH_PAGE_CONTENT_MAX`, default 8000 chars); results are
+cached per query hash. Domain policies: `WEB_SEARCH_BLOCKED_DOMAINS`,
+`WEB_SEARCH_ALLOWED_DOMAINS`.
+
+## Kiwix Offline Library (Phase 17)
+
+Set `KIWIX_ENABLED=true` to give the LLM a `search_offline` tool against a
+`kiwix-serve` instance (`KIWIX_BASE_URL`, default `http://localhost:8080`).
+`KIWIX_DEFAULT_ARCHIVES` (comma-separated ZIM ids, default
+`wikipedia_en_all`) selects the searched archives; `KIWIX_MAX_RESULTS`
+caps the hits. An unreachable kiwix-serve disables the tool (never an
+error). The tool call and its results appear in the transcript.
+
 ## Data Storage
 
 All persistent state lives under `data/`. Back up the entire directory — that includes uploaded attachments (`data/<user-uuid>/attachments/`), which are part of a user's data and have no other copy; `index/` and `users.index.json` are derived and rebuildable. Single-process deployment only: no multi-host coordination is supported.
