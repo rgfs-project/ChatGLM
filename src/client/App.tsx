@@ -203,6 +203,8 @@ export function App() {
   /** Set by a send: the newest user message is held at the top. */
   const anchored = useRef(false);
   const needsPush = useRef(false);
+  /** Where the reader is, as of the last scroll event. */
+  const heldTop = useRef(0);
   const openedRef = useRef<string | null>(null);
   // Reasoning time is not stored server-side: it is known for this page only.
   const thinkingSince = useRef<number | null>(null);
@@ -251,6 +253,9 @@ export function App() {
     const gap = 24;
     const turn = spacer.getBoundingClientRect().top - anchor.getBoundingClientRect().top;
     spacer.style.height = `${spacerHeight(el.clientHeight - gap * 2, turn)}px`;
+    // Swapping the live reply for the saved one shortens the content for a
+    // moment, and the browser pulls the view up with it. Put it back.
+    if (!needsPush.current && el.scrollTop < heldTop.current) el.scrollTop = heldTop.current;
     if (needsPush.current) {
       needsPush.current = false;
       const top =
@@ -1096,7 +1101,10 @@ export function App() {
                 <div
                   className={`transcript${activeId ? '' : ' is-empty'}`}
                   ref={transcriptRef}
-                  onScroll={updateJump}
+                  onScroll={(e) => {
+                    heldTop.current = e.currentTarget.scrollTop;
+                    updateJump();
+                  }}
                   tabIndex={-1}
                   data-focus-transcript=""
                 >

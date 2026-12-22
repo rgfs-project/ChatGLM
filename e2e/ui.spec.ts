@@ -169,3 +169,26 @@ test('New Chat opens the home screen and saves nothing until a message is sent',
   const res = await page.request.get('/api/conversations');
   expect(((await res.json()) as { conversations: unknown[] }).conversations).toEqual([]);
 });
+
+test('a short chat keeps the sent message in place when the reply finishes', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 660 });
+  const user = await register(page);
+  await seedConversation(page, user, 'Short chat', [
+    ['user', 'hello'],
+    ['assistant', 'Hello! How can I help you today?'],
+  ]);
+  await page.goto('/');
+  await page.getByRole('button', { name: /short chat/i }).click();
+  await page.getByLabel('Message').fill('write something');
+  await page.getByLabel('Message').press('Enter');
+  const offset = () =>
+    page.locator('.transcript').evaluate((el) => {
+      const last = [...el.querySelectorAll('.msg-user')].at(-1)!;
+      return Math.round(last.getBoundingClientRect().top - el.getBoundingClientRect().top);
+    });
+  await expect.poll(offset).toBeLessThan(40);
+  await expect(page.locator('.live-block')).toBeVisible();
+  await expect(page.locator('.live-block')).toHaveCount(0, { timeout: 15_000 });
+  await page.waitForTimeout(500);
+  expect(await offset()).toBeLessThan(40);
+});

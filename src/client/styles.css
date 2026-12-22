@@ -302,6 +302,10 @@ select {
 .transcript-inner > div:empty[aria-hidden] {
   margin-top: calc(-1 * var(--space-6));
 }
+/* Scrolled content ends above the composer, not under its rounded corners. */
+.chat-pane:not(.home) .transcript {
+  margin-bottom: var(--space-3);
+}
 .chat-pane.home {
   justify-content: center;
 }
