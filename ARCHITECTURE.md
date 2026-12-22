@@ -1,5 +1,7 @@
 # ChatGLM Architecture
 
+> The web client (`src/client/`) and its browser tests (`e2e/`) have been removed. Sections and invariant rows that cite them are historical.
+
 > Updated at the end of each phase. Maps every invariant to its enforcement
 > location and test coverage. The authoritative specification is
 > [.Phases/00-contracts.md](.Phases/00-contracts.md).

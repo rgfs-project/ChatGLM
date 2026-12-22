@@ -12,13 +12,14 @@ Built from the plan in [ChatDS-Plan](https://github.com/rgfs-project/ChatDS-Plan
 - **Multi-user** — Isolated per-user data directories with authentication and authorization
 - **Provider-agnostic** — llama.cpp, OpenAI-compatible endpoints, and more
 
+> The web UI has been removed. The repository currently holds the server and its HTTP API only; UI descriptions under `docs/`, `.Phases/` and `ARCHITECTURE.md` refer to the removed client.
+
 ## Tech Stack
 
-- **Frontend**: React 19 + TypeScript + Vite
 - **Backend**: Node 22 + Express 5 + TypeScript
 - **Storage**: Filesystem (Markdown + JSON)
 - **Streaming**: Server-Sent Events (SSE)
-- **Testing**: Vitest, Supertest, Playwright
+- **Testing**: Vitest, Supertest
 
 ## Getting Started
 
@@ -30,11 +31,10 @@ cp .env.example .env
 npm run dev
 ```
 
-- `npm run dev` — client + server with hot reload
+- `npm run dev` — server with hot reload
 - `npm test` — unit + integration tests
 - `npm run build && npm start` — production build and run
 - `npm run verify` — build + real-server smoke verification (incl. SSE replay)
-- `npm run test:e2e` — build + Playwright browser tests (streaming resume, UI layout/scroll/focus behaviors, visual regression against `tests/visual-baselines/`)
 - `npm run typecheck` / `npm run lint` / `npm run format:check` — quality gates
 
 ## First Admin & Users
@@ -49,7 +49,7 @@ npm run user:create -- --username admin --admin < password.txt
 npm run user:create -- --username admin --admin
 ```
 
-Then log in at the app. More users:
+Then log in through `POST /api/auth/login`. More users:
 
 ```bash
 npm run user:create -- --username alice                # regular user

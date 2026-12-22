@@ -5,9 +5,5 @@
       "@shared/*": ["./src/shared/*"]
     }
   },
-  "references": [
-    { "path": "./tsconfig.client.json" },
-    { "path": "./tsconfig.server.json" },
-    { "path": "./tsconfig.node.json" }
-  ]
+  "references": [{ "path": "./tsconfig.server.json" }, { "path": "./tsconfig.node.json" }]
 }
