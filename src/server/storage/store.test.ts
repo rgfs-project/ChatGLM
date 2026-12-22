@@ -107,13 +107,12 @@ describe('INV-12: path traversal and containment', () => {
 
   it('the containment belt is the case-safety net (INV-12)', () => {
     const paths = new DataPaths(root);
-    // Windows is case-insensitive but case-preserving: an absolute path
-    // whose drive differs only in case contains no '..' and resolves to
-    // neither the parent dir — the '..' check passes, the belt rejects it.
-    const lower = resolve(root, 'evil').replace(/^C:/, 'c:');
-    expect(() =>
-      (paths as unknown as { inside: (...s: string[]) => string }).inside(lower),
-    ).toThrow(PathError);
+    // An absolute path outside the root contains no '..', so only the
+    // containment check can reject it: a sibling sharing the root's prefix,
+    // and a root differing only in case (Windows preserves case).
+    const inside = (paths as unknown as { inside: (...s: string[]) => string }).inside.bind(paths);
+    expect(() => inside(`${resolve(root)}-sibling`)).toThrow(PathError);
+    expect(() => inside(resolve(root.toUpperCase(), 'evil'))).toThrow(PathError);
   });
 
   it('conversations never read or write outside the user dir', async () => {

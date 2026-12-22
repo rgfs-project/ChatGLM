@@ -120,7 +120,7 @@ export async function fetchPageText({
   maxBytes = 512 * 1024,
 }: FetchOpts): Promise<string> {
   if (!urlAllowed(url, cfg)) throw new Error(`blocked by domain policy: ${url}`);
-  const pinned = validateProviderUrl(url, POLICY); // INV-19: SSRF at request time
+  validateProviderUrl(url, POLICY); // INV-19: SSRF at request time
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const req = (u.protocol === 'https:' ? httpsRequest : httpRequest)(

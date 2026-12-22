@@ -1,0 +1,62 @@
+/* Design tokens. Flat: tone and spacing separate surfaces, never outlines
+   or shadows. Components use only these values. */
+:root {
+  color-scheme: light;
+  --bg: #f7f6f2;
+  --side: #efeee9;
+  --card: #ecebe5;
+  --sel: #e2e0d9;
+  --text: #1c1c1e;
+  --sub: #5a5853;
+  --accent: #0060c7;
+  --on-accent: #ffffff;
+  --danger: #b3261e;
+  --on-danger: #ffffff;
+  --scrim: rgb(20 20 22 / 32%);
+
+  --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Code', monospace;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 24px;
+  --text-2xl: 30px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --radius-sm: 8px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-full: 999px;
+
+  --control: 36px;
+  --header: 56px;
+  --sidebar: 272px;
+  --rail: 60px;
+  --column: 680px;
+
+  --z-dropdown: 100;
+  --z-overlay: 300;
+  --z-modal: 400;
+  --z-toast: 600;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #1c1c1e;
+  --side: #232325;
+  --card: #2c2c2e;
+  --sel: #353538;
+  --text: #f2f2f4;
+  --sub: #b0b0b6;
+  --accent: #4aa3ff;
+  --on-accent: #06192e;
+  --danger: #ff8a80;
+  --on-danger: #2d0a07;
+  --scrim: rgb(0 0 0 / 56%);
+}

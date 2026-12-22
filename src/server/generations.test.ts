@@ -506,8 +506,9 @@ describe('SSE observation', () => {
         if (prev === undefined || curr === undefined) throw new Error('missing seq');
         expect(curr).toBeGreaterThan(prev);
       }
-      const content = events
-        .filter((e) => e.event === 'delta' && typeof e.data.content === 'string')
+      // The first snapshot may already hold the start of the reply.
+      const content = [events[0]!, ...events.filter((e) => e.event === 'delta')]
+        .filter((e) => typeof e.data.content === 'string')
         .map((e) => e.data.content as string)
         .join('');
       expect(content).toBe('Hello world');

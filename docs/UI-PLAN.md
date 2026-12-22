@@ -6,7 +6,7 @@ Sources: the ChatDS-Plan spec (`.Phases/`, `docs/DESIGN.md`, its retrospective) 
 
 | Topic | Older text | This plan follows |
 |---|---|---|
-| Look | `DESIGN.md`: no borders, no shadows, icon rail | The retrospective (later, user-directed): Apple-like, graphite and cream, outlines and seams, one blue accent, labelled sidebar that can collapse to a rail |
+| Look | `DESIGN.md`: no borders, no shadows, icon rail | The retrospective (later, user-directed): Apple-like, graphite and cream, one blue accent; flat (tonal fills, no borders, regular weights, per mockup review), labelled sidebar that can collapse to a rail |
 | Scrolling | Phase 7: auto-follow while pinned | `.Phases/instructions.md`: on send, push the user message to the top and do not follow the stream |
 | Composer | `DESIGN.md`: ProseMirror or contenteditable | A `textarea`. No phase needs rich text |
 | Theme script | Inline in `<head>` | External blocking file. The production CSP is `script-src 'self'`, which blocks inline scripts |
@@ -21,7 +21,7 @@ The no-flash rules (static frame, 200 ms loading delay, INV-32) come from this r
 - **Account dialog.** Password, theme (system, light, dark), log out.
 - **Admin dialog.** Users, providers, models, settings, maintenance.
 
-UI text is minimal: short labels, sentence case, no helper text, no dot separators. The empty chat reads "Where should we begin?".
+UI text is minimal: short labels, title case for headings and buttons, no helper text, no dot separators. The empty chat reads "Where Should We Begin?".
 
 ## 3. Stack and structure
 
@@ -40,7 +40,7 @@ public/theme.js
 
 No file should grow like the old 54 kB `App.tsx`.
 
-**Reuse from git history** (the commit before the UI was removed): `api.ts`, `resource.ts`, `focus.ts`, `Markdown.tsx` and their tests. They hold the hard-won behaviour (INV-22, 23, 30). Components and styles are written fresh. `scrollIntent.ts` is rewritten for the push-up behaviour.
+**As built:** the client behaviour (state, streaming, uploads, auth, `api.ts`, `resource.ts`, `focus.ts`, `Markdown.tsx`) and its tests were restored from the commit before the UI was removed. Styles, tokens and the shell's views were rewritten to the approved mockup, and `scrollIntent.ts` was replaced by the push-up behaviour in `chatView.ts`. Visual baselines and `e2e/visual.spec.ts` were not restored (they were Windows captures of the old design).
 
 ## 4. Tokens (written before any component)
 
@@ -83,7 +83,7 @@ Each ends with format, lint, typecheck, tests, build and `verify` passing.
 | 5 | Mobile | 390, 820 and 1440 px |
 | 6 | Attachments and preview | Upload, reload, rejected types |
 | 7 | Admin | Admin flows, no secrets shown |
-| 8 | Polish and proof: axe in both themes, frame sampler, visual baselines, restored `clean-checkout`, docs | All gates |
+| 8 | Polish and proof: axe in both themes, frame sampler, restored `clean-checkout`, docs | All gates |
 
 ## 7. What the server cannot support yet
 

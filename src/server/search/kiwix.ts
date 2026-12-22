@@ -43,12 +43,17 @@ export function loadKiwixConfig(env: NodeJS.ProcessEnv): KiwixConfig {
       .map((s) => s.trim())
       .filter(Boolean),
     maxResults: Math.max(1, Math.min(20, Number(env.KIWIX_MAX_RESULTS ?? '5') || 5)),
-    contentMax: Math.max(500, Math.min(100_000, Number(env.KIWIX_PAGE_CONTENT_MAX ?? '8000') || 8000)),
+    contentMax: Math.max(
+      500,
+      Math.min(100_000, Number(env.KIWIX_PAGE_CONTENT_MAX ?? '8000') || 8000),
+    ),
   };
 }
 
 /** Catalog: the ZIM archives kiwix-serve serves (OPDS entries, simplified). */
-export async function listArchives(cfg: KiwixConfig): Promise<Array<{ id: string; title: string }>> {
+export async function listArchives(
+  cfg: KiwixConfig,
+): Promise<Array<{ id: string; title: string }>> {
   const res = await fetch(`${cfg.baseUrl}/catalog/v2/entries?count=100`, {
     headers: { Accept: 'application/atom+xml' },
     signal: AbortSignal.timeout(5000),
@@ -78,7 +83,9 @@ export async function kiwixHealthy(cfg: KiwixConfig): Promise<boolean> {
 }
 
 export function kiwixCacheKey(query: string, max: number): string {
-  return createHash('sha256').update(`kiwix\u0000${max}\u0000${query.trim().toLowerCase()}`).digest('hex');
+  return createHash('sha256')
+    .update(`kiwix\u0000${max}\u0000${query.trim().toLowerCase()}`)
+    .digest('hex');
 }
 
 interface Entry {
@@ -109,10 +116,7 @@ export async function searchArchive(
 }
 
 /** The article's full content (readable text, capped). */
-export async function fetchKiwixArticle(
-  url: string,
-  cfg: KiwixConfig,
-): Promise<string> {
+export async function fetchKiwixArticle(url: string, cfg: KiwixConfig): Promise<string> {
   const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new Error(`article returned ${res.status}`);
   const html = await res.text();
@@ -143,7 +147,11 @@ export async function kiwixSearch(
   const key = kiwixCacheKey(query, cfg.maxResults);
   const hit = kiwixCache.get(key);
   if (hit && Date.now() - hit.at < KIWIX_CACHE_TTL_MS) {
-    return { results: hit.results, archives: [...new Set(hit.results.map((r) => r.zim))], cached: true };
+    return {
+      results: hit.results,
+      archives: [...new Set(hit.results.map((r) => r.zim))],
+      cached: true,
+    };
   }
   const errors: string[] = [];
   for (const zim of enabledArchives) {

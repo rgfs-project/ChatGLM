@@ -66,7 +66,10 @@ describe('kiwix offline library (Phase 17)', () => {
       }),
     );
     const cfg = loadKiwixConfig({ KIWIX_MAX_RESULTS: '5' });
-    const { results, archives, cached } = await kiwixSearch('wiki query', cfg, ['enabled_zim', 'docs_all']);
+    const { results, archives, cached } = await kiwixSearch('wiki query', cfg, [
+      'enabled_zim',
+      'docs_all',
+    ]);
     expect(cached).toBe(false);
     expect(archives).toEqual(['enabled_zim']);
     expect(results).toHaveLength(2);
@@ -79,7 +82,9 @@ describe('kiwix offline library (Phase 17)', () => {
   it('caches per query hash: the second call is a hit', async () => {
     const spy = vi.fn(() =>
       Promise.resolve(
-        new Response(JSON.stringify({ hits: [{ title: 'T', url: 'x.html', snippet: 's' }] }), { status: 200 }),
+        new Response(JSON.stringify({ hits: [{ title: 'T', url: 'x.html', snippet: 's' }] }), {
+          status: 200,
+        }),
       ),
     );
     vi.stubGlobal('fetch', spy);
@@ -96,7 +101,9 @@ describe('kiwix offline library (Phase 17)', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(() =>
-        Promise.resolve(new Response('<html><body><p>' + 'word '.repeat(5000) + '</p></body></html>')),
+        Promise.resolve(
+          new Response('<html><body><p>' + 'word '.repeat(5000) + '</p></body></html>'),
+        ),
       ),
     );
     const cfg = loadKiwixConfig({ KIWIX_PAGE_CONTENT_MAX: '100' });
