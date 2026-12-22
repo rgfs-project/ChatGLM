@@ -562,13 +562,18 @@ export function App() {
 
   /* ---------- conversations ---------- */
 
+  // Home only: the conversation is created by the first send, so unused
+  // chats are never saved.
   const newConversation = () => {
-    wrap(api<{ id: string }>('/api/conversations', { method: 'POST', body: '{}' }))
-      .then((c) => {
-        void conversationsRes.reload();
-        openConversation(c.id);
-      })
-      .catch((e: Error) => toast(e.message, 'error'));
+    esRef.current?.close();
+    esRef.current = null;
+    setLive(null);
+    anchored.current = false;
+    openedRef.current = null;
+    setActiveId(null);
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLTextAreaElement>('.composer-input')?.focus(),
+    );
   };
 
   const submitRename = () => {

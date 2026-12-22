@@ -157,3 +157,15 @@ test('the model dropdown at the bottom of the screen is never clipped', async ({
   await page.getByRole('option', { name: 'mock-model-b' }).click();
   await expect(page.getByRole('button', { name: /^Model: mock-model-b$/ })).toBeVisible();
 });
+
+test('New Chat opens the home screen and saves nothing until a message is sent', async ({
+  page,
+}) => {
+  await register(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New Chat' }).click();
+  await expect(page.getByRole('heading', { name: 'Where Should We Begin?' })).toBeVisible();
+  await expect(page.getByLabel('Message')).toBeFocused();
+  const res = await page.request.get('/api/conversations');
+  expect(((await res.json()) as { conversations: unknown[] }).conversations).toEqual([]);
+});
